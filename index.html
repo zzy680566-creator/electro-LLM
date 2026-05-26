@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>电泳大模型 MVP</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="sidebar">
+        <div class="brand-block">
+          <div class="brand-mark">EP</div>
+          <div>
+            <h1>电泳技术助手</h1>
+            <p>文献知识 + 仪器指南 + 故障排查</p>
+          </div>
+        </div>
+
+        <section class="panel compact">
+          <h2>当前 MVP 能力</h2>
+          <ul class="capability-list">
+            <li>识别实验、仪器、安全与售后问题</li>
+            <li>检索内置电泳知识片段</li>
+            <li>生成排查步骤与追问信息</li>
+            <li>显示来源引用，方便后续替换为真实文档</li>
+          </ul>
+        </section>
+
+        <section class="panel compact">
+          <h2>演示问题</h2>
+          <button class="sample-btn" data-question="SDS-PAGE 条带拖尾，可能是什么原因？">SDS-PAGE 条带拖尾</button>
+          <button class="sample-btn" data-question="琼脂糖凝胶电泳没有条带，应该怎么排查？">琼脂糖无条带</button>
+          <button class="sample-btn" data-question="EP-300 电泳仪运行时显示电流过低怎么办？">EP-300 电流过低</button>
+          <button class="sample-btn" data-question="电泳槽发热明显，有哪些安全注意事项？">电泳槽发热</button>
+        </section>
+
+        <section class="panel compact">
+          <h2>知识库概览</h2>
+          <div class="metric-grid">
+            <div>
+              <strong id="docCount">0</strong>
+              <span>知识片段</span>
+            </div>
+            <div>
+              <strong>4</strong>
+              <span>问题类型</span>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <section class="workspace">
+        <header class="topbar">
+          <div>
+            <h2>客户问答工作台</h2>
+            <p>输入客户问题，系统会先检索知识库，再给出可引用的排查建议。</p>
+          </div>
+          <div class="status-pill">
+            <span class="pulse"></span>
+            MVP 本地演示
+          </div>
+        </header>
+
+        <section class="chat-layout">
+          <div class="chat-panel">
+            <div class="messages" id="messages" aria-live="polite"></div>
+            <form class="composer" id="questionForm">
+              <label class="sr-only" for="questionInput">客户问题</label>
+              <textarea id="questionInput" rows="3" placeholder="例如：SDS-PAGE 跑胶后条带弯曲，而且电泳槽发热明显，应该怎么办？"></textarea>
+              <button type="submit">生成回答</button>
+            </form>
+          </div>
+
+          <aside class="inspector">
+            <section class="panel">
+              <h2>检索命中</h2>
+              <div id="retrievalList" class="retrieval-list empty">等待输入问题</div>
+            </section>
+            <section class="panel">
+              <h2>后续接入</h2>
+              <ol class="roadmap">
+                <li>导入真实说明书、SOP、FAQ 与文献 PDF</li>
+                <li>替换前端检索为向量数据库检索</li>
+                <li>接入企业工单、型号、耗材兼容表</li>
+                <li>增加人工审核与答案反馈闭环</li>
+              </ol>
+            </section>
+          </aside>
+        </section>
+      </section>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
