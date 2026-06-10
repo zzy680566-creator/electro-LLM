@@ -474,6 +474,51 @@ def figure_query_entities(query: str) -> dict[str, set[str]]:
     }
 
 
+def figure_entity_match_score(query: str, text: str, metadata: dict) -> tuple[float, list[str]]:
+    entities = figure_query_entities(query)
+    if not entities["figure_refs"] and not entities["terms"]:
+        return 0.0, []
+
+    text_norm = normalize_retrieval_text(text)
+    text_tokens = set(tokenize(text))
+    reasons: list[str] = []
+    bonus = 0.0
+
+    metadata_ref = str(metadata.get("figure_ref") or "")
+    if entities["figure_refs"]:
+        if figure_ref_matches(metadata_ref, entities["figure_refs"]) or entities["figure_refs"].intersection(
+            figure_refs_in_text(text_norm)
+        ):
+            bonus += 0.06
+            reasons.append("figure_entity_ref")
+        else:
+            bonus -= 0.04
+            reasons.append("figure_entity_ref_mismatch")
+
+    term_hits = entities["terms"].intersection(text_tokens)
+    if term_hits:
+        coverage = len(term_hits) / max(1, len(entities["terms"]))
+        bonus += min(0.12, 0.03 + 0.12 * coverage)
+        reasons.append("figure_entity_terms")
+
+    lane_hits = {lane for lane in entities["lane_numbers"] if re.search(rf"\b{re.escape(lane)}\b", text_norm)}
+    if lane_hits:
+        coverage = len(lane_hits) / max(1, len(entities["lane_numbers"]))
+        bonus += min(0.08, 0.02 + 0.08 * coverage)
+        reasons.append("figure_lane_numbers")
+
+    number_hits = entities["numbers"].intersection(extract_numbers(text_norm))
+    if number_hits:
+        bonus += min(0.06, 0.02 * len(number_hits))
+        reasons.append("figure_number_units")
+
+    if re.search(r"\b(?:caption|fig|figure)\s*\.?\s*\d+", text_norm, flags=re.I):
+        bonus += 0.02
+        reasons.append("figure_caption_text")
+
+    return bonus, reasons
+
+
 def normalize_retrieval_text(text: str) -> str:
     text = str(text or "").lower()
     text = re.sub(r"<[^>]+>", " ", text)
