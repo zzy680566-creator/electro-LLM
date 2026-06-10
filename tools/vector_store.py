@@ -308,6 +308,61 @@ def second_stage_rerank_score(
         if has_caption_text(text_norm, "figure"):
             bonus += 0.04
             reasons.append("figure_caption")
+        entity_bonus, entity_reasons = figure_entity_match_score(query, text, metadata)
+        if entity_bonus:
+            bonus += entity_bonus
+            reasons.extend(entity_reasons)
+        if profile["figure_explanation_question"] and chunk_type in {"body", "methods", "method_evidence", "results"}:
+            text_tokens = set(tokenize(text))
+            entity_terms = figure_query_entities(query)["terms"]
+            has_entity_terms = bool(entity_terms.intersection(text_tokens))
+            has_explanation_terms = bool(
+                re.search(
+                    r"\b(because|due to|therefore|result|results|showed|observed|mobility|migrated|close to|pi)\b|"
+                    r"因为|由于|因此|所以|结果|显示|观察|迁移|等电点",
+                    text_norm,
+                    flags=re.I,
+                )
+            )
+            if has_entity_terms and has_explanation_terms:
+                bonus += 0.45
+                reasons.append("figure_explanation_context")
+        if profile["figure_detail_question"] and chunk_type in {
+            "body",
+            "methods",
+            "method_evidence",
+            "results",
+            "figure_context",
+        }:
+            text_tokens = set(tokenize(text))
+            entity_terms = figure_query_entities(query)["terms"]
+            has_entity_terms = bool(entity_terms.intersection(text_tokens))
+            is_load_amount_question = bool(
+                re.search(r"\b(loaded|load|per well|amount|µg|μg|ug)\b|加载|每孔|多少|微克", profile["raw"], flags=re.I)
+            )
+            detail_pattern = (
+                r"\b(loaded|load|per well|µg|μg|ug)\b|加载|每孔|微克"
+                if is_load_amount_question
+                else r"\b(sample|samples|lane|lanes)\b|泳道|样本"
+            )
+            core_entity_terms = {
+                term
+                for term in entity_terms
+                if term in {"bsa", "igg", "lyz", "lds", "sds", "igg1", "igg2", "igg-1", "igg-2"}
+            }
+            if is_load_amount_question and core_entity_terms:
+                has_entity_terms = core_entity_terms.issubset(text_tokens)
+            has_detail_terms = bool(
+                re.search(
+                    detail_pattern,
+                    text_norm,
+                    flags=re.I,
+                )
+            )
+            has_numbers = bool(profile["numbers"].intersection(extract_numbers(text_norm)))
+            if has_entity_terms and has_detail_terms and has_numbers:
+                bonus += 0.45
+                reasons.append("figure_detail_completion_context")
 
     if profile["table_question"]:
         if chunk_type in {"table", "pdf_table_full_evidence"}:
@@ -387,6 +442,24 @@ def query_profile(query: str) -> dict:
     method_question = bool(
         re.search(r"condition|method|protocol|voltage|buffer|gel|concentration|electrophoresis|条件|方法|电压|缓冲|凝胶|浓度", text)
     )
+    figure_explanation_question = bool(
+        figure_question
+        and re.search(
+            r"why|because|explain|explanation|reason|result|results|"
+            r"为什么|为何|原因|解释|正文|结果",
+            text,
+            flags=re.I,
+        )
+    )
+    figure_detail_question = bool(
+        figure_question
+        and re.search(
+            r"concentration|loaded|load|per well|amount|condition|lane|sample|buffer|"
+            r"µg|μg|ug|%|浓度|加载|每孔|多少|条件|泳道|样本|缓冲液|组合|微克",
+            text,
+            flags=re.I,
+        )
+    )
     metadata_question = bool(re.search(r"title|author|journal|doi|abbreviation|标题|作者|期刊|缩写", text))
     key_terms = {
         token
@@ -407,6 +480,8 @@ def query_profile(query: str) -> dict:
     return {
         "raw": text,
         "figure_question": figure_question,
+        "figure_explanation_question": figure_explanation_question,
+        "figure_detail_question": figure_detail_question,
         "table_question": table_question,
         "method_question": method_question,
         "metadata_question": metadata_question,
