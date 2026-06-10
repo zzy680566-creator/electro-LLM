@@ -1,0 +1,64 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+
+from eval_fulltext_qa import answerability_hit
+
+
+def test_answerability_hit_accepts_same_answer_alternate_wording():
+    expected = "The gel was 1% agarose and four μg of each protein were loaded per well."
+    top_details = [
+        {
+            "doi": "10.2198/jelectroph.69.17",
+            "chunk_type": "figure_bundle_evidence",
+            "text_preview": (
+                "Figure 1A. 1% agarose native gel electrophoresis of BSA, IgG, LYZ. "
+                "Four ug of each protein loaded per well."
+            ),
+            "normalized_quote_overlap": 0.72,
+        }
+    ]
+
+    hit, reason = answerability_hit(expected, top_details, context_bound=True)
+
+    assert hit is True
+    assert reason == "expected_answer_token_coverage"
+
+
+def test_answerability_hit_rejects_wrong_context_for_context_bound_question():
+    expected = "Samples were IgG2/LDS 4X, IgG2/SDS 5X, IgG1/LDS 4X, IgG1/SDS 5X."
+    top_details = [
+        {
+            "doi": "10.1002/elps.1150120914",
+            "chunk_type": "figure_bundle_evidence",
+            "text_preview": "Figure 1. PFGE separated DNA fragments in agarose inserts.",
+            "normalized_quote_overlap": 0.80,
+        }
+    ]
+
+    hit, reason = answerability_hit(expected, top_details, context_bound=True)
+
+    assert hit is False
+    assert reason == "insufficient_expected_answer_coverage"
+
+
+def test_answerability_hit_accepts_chinese_answer_with_english_scientific_evidence():
+    expected = "实验使用 1% agarose native gel electrophoresis；每孔加载 4 μg 的 BSA、IgG 和 LYZ。"
+    top_details = [
+        {
+            "doi": "10.2198/jelectroph.69.17",
+            "chunk_type": "method_evidence",
+            "text_preview": (
+                "1% agarose native gel electrophoresis of BSA, IgG (murine monoclonal), "
+                "LYZ (lysozyme) using six different running buffers. Four μg of each protein "
+                "were loaded per well."
+            ),
+            "normalized_quote_overlap": 1.0,
+        }
+    ]
+
+    hit, reason = answerability_hit(expected, top_details, context_bound=True)
+
+    assert hit is True
+    assert reason == "expected_answer_token_coverage"

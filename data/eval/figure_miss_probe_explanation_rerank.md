@@ -25,6 +25,7 @@
 | Token Top1 | 2/3 = 66.7% |
 | Token Top3 | 3/3 = 100.0% |
 | Token Top5 | 3/3 = 100.0% |
+| Answerability Top5 | 3/3 = 100.0% |
 
 ## By Type
 
