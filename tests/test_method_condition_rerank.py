@@ -1,0 +1,35 @@
+from tools.vector_store import method_parameter_match_score
+
+
+def test_method_parameter_match_score_rewards_complete_sds_page_conditions():
+    query = "one-dimensional SDS-PAGE gel slab thickness resolving gel stacking gel concentration height"
+    good = (
+        "Then the protein samples were run through one-dimensional SDS-PAGE in a 1 mm thick gel slab "
+        "(4% stacking gel = 2.5 cm height and 10% resolving gel = 5.5 cm height)."
+    )
+    partial = "4-20% gradient resolving gels and 4% stacking gel were prepared."
+
+    good_score, good_reasons = method_parameter_match_score(query, good, {"chunk_type": "method_evidence"})
+    partial_score, partial_reasons = method_parameter_match_score(query, partial, {"chunk_type": "method_evidence"})
+
+    assert good_score >= 0.18
+    assert "method_parameter_units" in good_reasons
+    assert "method_parameter_roles" in good_reasons
+    assert good_score > partial_score
+
+
+def test_method_parameter_match_score_rewards_ph_comparison_pair():
+    query = "Tris-acetate Tris-glycine operating pH protein modifications"
+    good = (
+        "Operation pH for Tris-acetate system is significantly lower than that of Tris-glycine, "
+        "resulting in less gel-induced protein modifications (pH 7.0 for Tris-acetate compared to "
+        "pH 8.8 in Tris-glycine)."
+    )
+    partial = "Operation pH for Tris-acetate system is significantly lower than that of Tris-glycine."
+
+    good_score, good_reasons = method_parameter_match_score(query, good, {"chunk_type": "body"})
+    partial_score, partial_reasons = method_parameter_match_score(query, partial, {"chunk_type": "body"})
+
+    assert good_score >= 0.12
+    assert "method_parameter_ph_pair" in good_reasons
+    assert good_score > partial_score

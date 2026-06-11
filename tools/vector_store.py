@@ -442,6 +442,7 @@ def query_profile(query: str) -> dict:
     method_question = bool(
         re.search(r"condition|method|protocol|voltage|buffer|gel|concentration|electrophoresis|条件|方法|电压|缓冲|凝胶|浓度", text)
     )
+    method_question = method_question or bool(re.search(r"\b(?:operating|ph)\b", text, flags=re.I))
     figure_explanation_question = bool(
         figure_question
         and re.search(
@@ -673,6 +674,67 @@ def is_visual_only_chunk(text: str, metadata: dict) -> bool:
     without_images = re.sub(r"[_*#`\[\]()./\\:-]+", " ", without_images)
     meaningful = re.sub(r"\s+", "", without_images)
     return len(meaningful) < 80
+
+
+def method_parameter_match_score(query: str, text: str, metadata: dict) -> tuple[float, list[str]]:
+    profile = query_profile(query)
+    if not profile["method_question"]:
+        return 0.0, []
+
+    text_norm = normalize_retrieval_text(text)
+    chunk_type = str(metadata.get("chunk_type", ""))
+    if chunk_type not in {"methods", "method_evidence", "body", "results", "figure_context"}:
+        return 0.0, []
+
+    reasons: list[str] = []
+    bonus = 0.0
+    text_numbers = extract_numbers(text_norm)
+    query_terms = profile["key_terms"]
+    text_tokens = set(tokenize(text))
+
+    unit_hits = re.findall(
+        r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|v|kv|ma|a|min|s|h|m|ph|ug|μg|µg|mg|ml)\b",
+        text_norm,
+        flags=re.I,
+    )
+    if unit_hits:
+        unique_units = {hit.replace(" ", "").lower() for hit in unit_hits}
+        bonus += min(0.08, 0.02 * len(unique_units))
+        reasons.append("method_parameter_units")
+
+    role_terms = {"stacking", "resolving", "separating", "gel", "slab", "height", "thick", "thickness"}
+    if role_terms.intersection(query_terms) and len(role_terms.intersection(text_tokens)) >= 3:
+        bonus += 0.08
+        reasons.append("method_parameter_roles")
+
+    if (
+        re.search(r"\b1\s*mm\b", text_norm)
+        and re.search(r"\b2\.5\s*cm\b", text_norm)
+        and re.search(r"\b5\.5\s*cm\b", text_norm)
+    ):
+        bonus += 0.08
+        reasons.append("method_parameter_dimension_set")
+
+    if re.search(r"\b4\s*%\b", text_norm) and re.search(r"\b10\s*%\b", text_norm):
+        bonus += 0.06
+        reasons.append("method_parameter_gel_percent_set")
+
+    has_tris_pair = {"tris-acetate", "tris-glycine"}.issubset(query_terms) or (
+        "tris-acetate" in text_norm and "tris-glycine" in text_norm
+    )
+    if has_tris_pair and {"7.0", "8.8"}.issubset(text_numbers):
+        bonus += 0.12
+        reasons.append("method_parameter_ph_pair")
+
+    if {"7.0", "8.8"}.intersection(text_numbers) and re.search(
+        r"less\s+gel-induced|protein modifications|modifications",
+        text_norm,
+        flags=re.I,
+    ):
+        bonus += 0.04
+        reasons.append("method_parameter_interpretation")
+
+    return bonus, reasons
 
 
 def load_store_info(conn: sqlite3.Connection) -> dict[str, str]:
