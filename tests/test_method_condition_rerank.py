@@ -36,6 +36,16 @@ def test_method_parameter_match_score_rewards_ph_comparison_pair():
     assert good_score > partial_score
 
 
+def test_method_parameter_match_score_does_not_reward_unrelated_units():
+    query = "Tris-acetate Tris-glycine operating pH protein modifications"
+    unrelated = "Electrophoresis was performed in a 1% agarose gel at 100 V for 40 min."
+
+    score, reasons = method_parameter_match_score(query, unrelated, {"chunk_type": "method_evidence"})
+
+    assert score == 0.0
+    assert reasons == []
+
+
 def test_second_stage_rerank_prefers_complete_sds_page_parameter_chunk():
     query = "one-dimensional SDS-PAGE gel slab thickness resolving gel stacking gel concentration height"
     good = (

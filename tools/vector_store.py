@@ -696,23 +696,25 @@ def method_parameter_match_score(query: str, text: str, metadata: dict) -> tuple
     text_numbers = extract_numbers(text_norm)
     query_terms = profile["key_terms"]
     text_tokens = set(tokenize(text))
+    role_terms = {"stacking", "resolving", "separating", "gel", "slab", "height", "thick", "thickness"}
+    role_overlap = role_terms.intersection(text_tokens)
+    role_context = bool(role_terms.intersection(query_terms)) and len(role_overlap) >= 3
 
     unit_hits = re.findall(
         r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|v|kv|ma|a|min|s|h|m|ph|ug|μg|µg|mg|ml)\b",
         text_norm,
         flags=re.I,
     )
-    if unit_hits:
+    if unit_hits and role_context:
         unique_units = {hit.replace(" ", "").lower() for hit in unit_hits}
         bonus += min(0.08, 0.02 * len(unique_units))
         reasons.append("method_parameter_units")
 
-    role_terms = {"stacking", "resolving", "separating", "gel", "slab", "height", "thick", "thickness"}
-    if role_terms.intersection(query_terms) and len(role_terms.intersection(text_tokens)) >= 3:
+    if role_context:
         bonus += 0.08
         reasons.append("method_parameter_roles")
 
-    if (
+    if role_context and (
         re.search(r"\b1\s*mm\b", text_norm)
         and re.search(r"\b2\.5\s*cm\b", text_norm)
         and re.search(r"\b5\.5\s*cm\b", text_norm)
@@ -720,7 +722,7 @@ def method_parameter_match_score(query: str, text: str, metadata: dict) -> tuple
         bonus += 0.08
         reasons.append("method_parameter_dimension_set")
 
-    if re.search(r"\b4\s*%\b", text_norm) and re.search(r"\b10\s*%\b", text_norm):
+    if role_context and re.search(r"\b4\s*%\b", text_norm) and re.search(r"\b10\s*%\b", text_norm):
         bonus += 0.06
         reasons.append("method_parameter_gel_percent_set")
 

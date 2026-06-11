@@ -790,14 +790,15 @@ def evidence_sufficiency_hit(expected_answer: str, top_details: list[dict], cont
         for detail in top_details
     )
     numbers_ok, number_reason = answerability_number_status(expected_answer, combined_text)
-    if re.search(r"\d", expected_answer) and not numbers_ok:
+    has_number_gap = bool(re.search(r"\d", expected_answer) and not numbers_ok)
+    if has_number_gap and number_reason == "number_conflict":
         return False, number_reason
 
     if any(bool(detail.get("exact_quote_hit")) for detail in top_details):
         return True, "exact_quote_hit"
     if any(bool(detail.get("normalized_quote_hit")) for detail in top_details):
         return True, "normalized_quote_hit"
-    if any(bool(detail.get("token_hit")) for detail in top_details):
+    if not has_number_gap and any(bool(detail.get("token_hit")) for detail in top_details):
         return True, "token_hit"
 
     overlap_threshold = 0.88 if context_bound else 0.82
@@ -807,6 +808,8 @@ def evidence_sufficiency_hit(expected_answer: str, top_details: list[dict], cont
     strict_hit, strict_reason = answerability_hit(expected_answer, top_details, context_bound)
     if strict_hit:
         return True, strict_reason
+    if has_number_gap:
+        return False, number_reason
     return False, "insufficient_evidence"
 
 

@@ -169,3 +169,22 @@ def test_evidence_sufficiency_reports_number_conflict_when_wrong_number_appears(
 
     assert hit is False
     assert reason == "number_conflict"
+
+
+def test_evidence_sufficiency_accepts_high_overlap_when_number_is_missing():
+    expected = "IgG1 showed an incorrect molecular weight of about 180 kDa instead of 150 kDa."
+    top_details = [
+        {
+            "text_preview": "IgG1 incorrect molecular weight and multiple bands are corrected by Tris-acetate.",
+            "text_for_eval": "IgG1 incorrect molecular weight and multiple bands are corrected by Tris-acetate.",
+            "exact_quote_hit": False,
+            "normalized_quote_hit": False,
+            "normalized_quote_overlap": 0.91,
+            "token_hit": True,
+        }
+    ]
+
+    hit, reason = evidence_sufficiency_hit(expected, top_details, context_bound=True)
+
+    assert hit is True
+    assert reason == "high_normalized_quote_overlap"

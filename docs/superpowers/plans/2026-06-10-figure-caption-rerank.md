@@ -695,6 +695,8 @@ git commit -m "feat: report answerability alongside gold evidence recall"
 
 **Status 2026-06-11:** Steps 1-3 were rerun after splitting strict `Answerability Top5` from broad `Evidence Sufficiency Top5`. Retrieval metrics met the planned retrieval targets: `Token Top5 = 46/50`, `Normalized Quote Top5 = 46/50`, table questions `14/14`, and figure questions `14/15`. Strict `Answerability Top5` is now `42/50`, while the broad sufficiency metric is `Evidence Sufficiency Top5 = 48/50`, satisfying the intended answerable-evidence threshold. Step 4 remains unchecked because eval outputs are treated as local generated artifacts and were not committed.
 
+**Method-condition follow-up:** Added method parameter completeness rerank and split missing numeric evidence from true numeric conflict. Latest full 50QA metrics: `Token Top5 = 47/50`, `Normalized Quote Top5 = 47/50`, `Evidence Sufficiency Top5 = 49/50`.
+
 - [x] **Step 1: Run full scoped retrieval eval**
 
 Run:
