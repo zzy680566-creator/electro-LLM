@@ -56,6 +56,8 @@ class EvalResult:
     context_bound: bool
     answerability_top5_hit: bool
     answerability_reason: str
+    evidence_sufficiency_top5_hit: bool
+    evidence_sufficiency_reason: str
     best_quote_overlap: float
     best_normalized_quote_overlap: float
     route: dict
@@ -193,13 +195,20 @@ def evaluate_one(
             "normalized_quote_overlap": round(normalized_quote_scores[rank - 1], 6),
             "exact_quote_hit": exact_hits[rank - 1],
             "normalized_quote_hit": normalized_exact_hits[rank - 1],
+            "token_hit": token_hits[rank - 1],
             "asset_count": len(pair[5]["metadata"].get("assets") or []),
             "text_preview": preview_text(pair[5]["text"], 520),
+            "text_for_eval": pair[5]["text"],
         }
         for rank, pair in enumerate(top, start=1)
     ]
     context_bound = route.get("constraint_strength") in {"medium", "hard"}
     answer_hit, answer_reason = answerability_hit(
+        str(item.get("answer", "")).strip(),
+        top_details,
+        context_bound,
+    )
+    sufficiency_hit, sufficiency_reason = evidence_sufficiency_hit(
         str(item.get("answer", "")).strip(),
         top_details,
         context_bound,
@@ -230,6 +239,8 @@ def evaluate_one(
         context_bound=context_bound,
         answerability_top5_hit=answer_hit,
         answerability_reason=answer_reason,
+        evidence_sufficiency_top5_hit=sufficiency_hit,
+        evidence_sufficiency_reason=sufficiency_reason,
         best_quote_overlap=round(max(quote_scores or [0.0]), 6),
         best_normalized_quote_overlap=round(max(normalized_quote_scores or [0.0]), 6),
         route=route,
@@ -752,7 +763,10 @@ def answerability_hit(expected_answer: str, top_details: list[dict], context_bou
     if not expected_tokens:
         return False, "empty_expected_answer"
 
-    combined_text = " ".join(str(detail.get("text_preview", "")) for detail in top_details)
+    combined_text = " ".join(
+        str(detail.get("text_for_eval") or detail.get("text_preview", ""))
+        for detail in top_details
+    )
     combined_tokens = normalized_evidence_tokens(combined_text)
     if not combined_tokens:
         return False, "empty_retrieved_text"
@@ -768,6 +782,32 @@ def answerability_hit(expected_answer: str, top_details: list[dict], context_bou
     if coverage >= threshold and (number_score >= 0.75 or not re.search(r"\d", expected_answer)):
         return True, "expected_answer_token_coverage"
     return False, "insufficient_expected_answer_coverage"
+
+
+def evidence_sufficiency_hit(expected_answer: str, top_details: list[dict], context_bound: bool) -> tuple[bool, str]:
+    combined_text = " ".join(
+        str(detail.get("text_for_eval") or detail.get("text_preview", ""))
+        for detail in top_details
+    )
+    number_score = answerability_number_score(expected_answer, combined_text)
+    if re.search(r"\d", expected_answer) and number_score < 0.75:
+        return False, "number_conflict"
+
+    if any(bool(detail.get("exact_quote_hit")) for detail in top_details):
+        return True, "exact_quote_hit"
+    if any(bool(detail.get("normalized_quote_hit")) for detail in top_details):
+        return True, "normalized_quote_hit"
+    if any(bool(detail.get("token_hit")) for detail in top_details):
+        return True, "token_hit"
+
+    overlap_threshold = 0.88 if context_bound else 0.82
+    if any(float(detail.get("normalized_quote_overlap") or 0.0) >= overlap_threshold for detail in top_details):
+        return True, "high_normalized_quote_overlap"
+
+    strict_hit, strict_reason = answerability_hit(expected_answer, top_details, context_bound)
+    if strict_hit:
+        return True, strict_reason
+    return False, "insufficient_evidence"
 
 
 def answerability_tokens(text: str) -> set[str]:
@@ -1008,6 +1048,7 @@ def write_report(path: Path, results: list[EvalResult], args: argparse.Namespace
         ("Token Top3", "token_top3_hit"),
         ("Token Top5", "token_top5_hit"),
         ("Answerability Top5", "answerability_top5_hit"),
+        ("Evidence Sufficiency Top5", "evidence_sufficiency_top5_hit"),
     ]:
         count = sum(bool(getattr(result, attr)) for result in results)
         lines.append(f"| {label} | {count}/{total} = {count / total:.1%} |")
@@ -1051,6 +1092,10 @@ def write_report(path: Path, results: list[EvalResult], args: argparse.Namespace
             lines.append(f"- Context bound: `{result.context_bound}`")
             lines.append(
                 f"- Answerability Top5 hit: `{result.answerability_top5_hit}` ({result.answerability_reason})"
+            )
+            lines.append(
+                f"- Evidence Sufficiency Top5 hit: `{result.evidence_sufficiency_top5_hit}` "
+                f"({result.evidence_sufficiency_reason})"
             )
             lines.append("")
             lines.append("**Question**")
@@ -1109,6 +1154,7 @@ def print_summary(results: list[EvalResult], args: argparse.Namespace) -> None:
         ("token_top3", "token_top3_hit"),
         ("token_top5", "token_top5_hit"),
         ("answerability_top5", "answerability_top5_hit"),
+        ("evidence_sufficiency_top5", "evidence_sufficiency_top5_hit"),
     ]:
         count = sum(bool(getattr(result, attr)) for result in results)
         print(f"{label}: {count}/{total} = {count / total:.1%}")

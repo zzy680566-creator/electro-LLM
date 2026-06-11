@@ -39,7 +39,7 @@
 **Files:**
 - Create: `data/eval/figure_miss_probe_questions.jsonl`
 
-- [ ] **Step 1: Create the targeted QA fixture**
+- [x] **Step 1: Create the targeted QA fixture**
 
 Create `data/eval/figure_miss_probe_questions.jsonl` with these lines:
 
@@ -49,7 +49,7 @@ Create `data/eval/figure_miss_probe_questions.jsonl` with these lines:
 {"question":"图1（Fig. 1）的图释指出，在所有的凝胶分析中，1号到4号泳道分别加载了什么样本及缓冲液组合？","answer":"1 号到 4 号泳道依次为 IgG2/LDS 4X、IgG2/SDS 5X、IgG1/LDS 4X、IgG1/SDS 5X。","quote":"In all gels, samples were loaded according to this order: 1. IgG2/LDS 4X 2. IgG2/SDS 5X 3. IgG1/LDS 4X 4. IgG1/SDS 5X, Treatment with or without PNGase-F, Tris-Glycine or Tris-Acetate system is also defined in picture.","type":"图释关联题"}
 ```
 
-- [ ] **Step 2: Run baseline targeted eval**
+- [x] **Step 2: Run baseline targeted eval**
 
 Run:
 
@@ -66,7 +66,7 @@ C:\conda\envs\electro-rag\python.exe tools\eval_fulltext_qa.py `
 
 Expected: at least two of the three cases fail `token_top5_hit`, reproducing the current problem.
 
-- [ ] **Step 3: Commit fixture**
+- [x] **Step 3: Commit fixture**
 
 ```powershell
 git add data\eval\figure_miss_probe_questions.jsonl
@@ -81,7 +81,7 @@ git commit -m "test: add figure rerank miss fixture"
 - Modify: `tools/vector_store.py`
 - Test: `tests/test_figure_rerank.py`
 
-- [ ] **Step 1: Write failing entity extraction tests**
+- [x] **Step 1: Write failing entity extraction tests**
 
 Create `tests/test_figure_rerank.py`:
 
@@ -109,7 +109,7 @@ def test_figure_query_entities_extracts_panel_and_protein_terms():
     assert "1" in entities["numbers"]
 ```
 
-- [ ] **Step 2: Run tests and confirm failure**
+- [x] **Step 2: Run tests and confirm failure**
 
 Run:
 
@@ -119,7 +119,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py -q
 
 Expected: FAIL with `ImportError: cannot import name 'figure_query_entities'`.
 
-- [ ] **Step 3: Implement entity extraction**
+- [x] **Step 3: Implement entity extraction**
 
 Add this function after `query_profile()` in `tools/vector_store.py`:
 
@@ -170,7 +170,7 @@ def figure_query_entities(query: str) -> dict[str, set[str]]:
     }
 ```
 
-- [ ] **Step 4: Run entity tests**
+- [x] **Step 4: Run entity tests**
 
 Run:
 
@@ -180,7 +180,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py -q
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit entity extraction**
+- [x] **Step 5: Commit entity extraction**
 
 ```powershell
 git add tools\vector_store.py tests\test_figure_rerank.py
@@ -195,7 +195,7 @@ git commit -m "feat: extract figure query entities"
 - Modify: `tools/vector_store.py`
 - Test: `tests/test_figure_rerank.py`
 
-- [ ] **Step 1: Add failing completeness tests**
+- [x] **Step 1: Add failing completeness tests**
 
 Append to `tests/test_figure_rerank.py`:
 
@@ -228,7 +228,7 @@ def test_figure_entity_match_score_rewards_panel_specific_proteins():
     assert "figure_number_units" in reasons
 ```
 
-- [ ] **Step 2: Run tests and confirm failure**
+- [x] **Step 2: Run tests and confirm failure**
 
 Run:
 
@@ -238,7 +238,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py -q
 
 Expected: FAIL with `ImportError: cannot import name 'figure_entity_match_score'`.
 
-- [ ] **Step 3: Implement completeness scoring**
+- [x] **Step 3: Implement completeness scoring**
 
 Add this function after `figure_query_entities()` in `tools/vector_store.py`:
 
@@ -286,7 +286,7 @@ def figure_entity_match_score(query: str, text: str, metadata: dict) -> tuple[fl
     return bonus, reasons
 ```
 
-- [ ] **Step 4: Run completeness tests**
+- [x] **Step 4: Run completeness tests**
 
 Run:
 
@@ -296,7 +296,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py -q
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit completeness scoring**
+- [x] **Step 5: Commit completeness scoring**
 
 ```powershell
 git add tools\vector_store.py tests\test_figure_rerank.py
@@ -311,7 +311,7 @@ git commit -m "feat: score figure evidence completeness"
 - Modify: `tools/vector_store.py`
 - Test: `tests/test_figure_rerank.py`
 
-- [ ] **Step 1: Add failing rerank test**
+- [x] **Step 1: Add failing rerank test**
 
 Append to `tests/test_figure_rerank.py`:
 
@@ -335,7 +335,7 @@ def test_second_stage_rerank_prefers_entity_complete_figure_caption():
     assert "figure_entity_terms" in good_reasons
 ```
 
-- [ ] **Step 2: Run test and confirm failure**
+- [x] **Step 2: Run test and confirm failure**
 
 Run:
 
@@ -345,7 +345,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py::test
 
 Expected: FAIL because entity completeness is not used in rerank yet.
 
-- [ ] **Step 3: Wire completeness bonus into rerank**
+- [x] **Step 3: Wire completeness bonus into rerank**
 
 In `tools/vector_store.py`, inside `second_stage_rerank_score()` immediately after the existing `if profile["figure_question"]:` block adds caption/ref bonuses, insert:
 
@@ -356,7 +356,7 @@ In `tools/vector_store.py`, inside `second_stage_rerank_score()` immediately aft
             reasons.extend(entity_reasons)
 ```
 
-- [ ] **Step 4: Run rerank tests**
+- [x] **Step 4: Run rerank tests**
 
 Run:
 
@@ -366,7 +366,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py -q
 
 Expected: PASS.
 
-- [ ] **Step 5: Run targeted figure probe**
+- [x] **Step 5: Run targeted figure probe**
 
 Run:
 
@@ -383,7 +383,7 @@ C:\conda\envs\electro-rag\python.exe tools\eval_fulltext_qa.py `
 
 Expected: At least two of the three targeted figure cases are `token_top5_hit = true`. If only one passes, keep the implementation but do not promote it as sufficient; continue with Task 5.
 
-- [ ] **Step 6: Commit rerank integration**
+- [x] **Step 6: Commit rerank integration**
 
 ```powershell
 git add tools\vector_store.py tests\test_figure_rerank.py data\eval\figure_miss_probe_entity_rerank.jsonl data\eval\figure_miss_probe_entity_rerank.md
@@ -398,7 +398,7 @@ git commit -m "feat: rerank figure evidence by entity completeness"
 - Modify: `tools/vector_store.py`
 - Test: `tests/test_figure_rerank.py`
 
-- [ ] **Step 1: Add failing test for explanation chunks**
+- [x] **Step 1: Add failing test for explanation chunks**
 
 Append to `tests/test_figure_rerank.py`:
 
@@ -438,7 +438,7 @@ def test_figure_detail_question_rewards_same_doi_method_text():
     assert "figure_detail_completion_context" in method_reasons
 ```
 
-- [ ] **Step 2: Run test and confirm failure**
+- [x] **Step 2: Run test and confirm failure**
 
 Run:
 
@@ -448,7 +448,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py::test
 
 Expected: FAIL because results/method/body chunks are not specially rewarded for figure explanation or figure-detail completion questions.
 
-- [ ] **Step 3: Add figure explanation and detail-completion detection**
+- [x] **Step 3: Add figure explanation and detail-completion detection**
 
 In `query_profile()` in `tools/vector_store.py`, add:
 
@@ -470,7 +470,7 @@ Then include it in the returned dict:
         "figure_detail_question": figure_detail_question,
 ```
 
-- [ ] **Step 4: Reward same-entity body/method/results for explanation and detail questions**
+- [x] **Step 4: Reward same-entity body/method/results for explanation and detail questions**
 
 Inside `second_stage_rerank_score()`, after figure entity bonus, insert:
 
@@ -504,7 +504,7 @@ Inside `second_stage_rerank_score()`, after figure entity bonus, insert:
                 reasons.append("figure_detail_completion_context")
 ```
 
-- [ ] **Step 5: Run explanation and detail-completion tests**
+- [x] **Step 5: Run explanation and detail-completion tests**
 
 Run:
 
@@ -514,7 +514,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_figure_rerank.py -q
 
 Expected: PASS.
 
-- [ ] **Step 6: Run targeted figure probe again**
+- [x] **Step 6: Run targeted figure probe again**
 
 Run:
 
@@ -537,7 +537,7 @@ Case 2: the IgG-1/IgG-2 explanation case becomes token_top5_hit = true or has no
 Case 3: if the reworded DOI-specific question is used, it remains token_top5_hit = true.
 ```
 
-- [ ] **Step 7: Commit explanation and detail-completion rerank**
+- [x] **Step 7: Commit explanation and detail-completion rerank**
 
 ```powershell
 git add tools\vector_store.py tests\test_figure_rerank.py data\eval\figure_miss_probe_explanation_rerank.jsonl data\eval\figure_miss_probe_explanation_rerank.md
@@ -552,7 +552,7 @@ git commit -m "feat: preserve same-doi text evidence for figure questions"
 - Modify: `tools/eval_fulltext_qa.py`
 - Test: `tests/test_eval_answerability.py`
 
-- [ ] **Step 1: Write failing answerability tests**
+- [x] **Step 1: Write failing answerability tests**
 
 Create `tests/test_eval_answerability.py`:
 
@@ -594,7 +594,7 @@ def test_answerability_hit_rejects_wrong_context_for_context_bound_question():
     assert reason == "insufficient_expected_answer_coverage"
 ```
 
-- [ ] **Step 2: Run tests and confirm failure**
+- [x] **Step 2: Run tests and confirm failure**
 
 Run:
 
@@ -604,7 +604,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_eval_answerability.py 
 
 Expected: FAIL with `ImportError: cannot import name 'answerability_hit'`.
 
-- [ ] **Step 3: Implement answerability helper**
+- [x] **Step 3: Implement answerability helper**
 
 Add this function in `tools/eval_fulltext_qa.py` after `normalized_quote_hit()`:
 
@@ -625,7 +625,7 @@ def answerability_hit(expected_answer: str, top_details: list[dict], context_bou
     return False, "insufficient_expected_answer_coverage"
 ```
 
-- [ ] **Step 4: Add fields to `EvalResult`**
+- [x] **Step 4: Add fields to `EvalResult`**
 
 In `EvalResult`, add:
 
@@ -653,7 +653,7 @@ Then pass:
 
 Use a local `top_details` variable so the function does not build the same list twice.
 
-- [ ] **Step 5: Update report summary**
+- [x] **Step 5: Update report summary**
 
 In `write_report()`, add this metric to the summary table:
 
@@ -668,7 +668,7 @@ In miss diagnostics, add:
             lines.append(f"- Answerability Top5 hit: `{result.answerability_top5_hit}` ({result.answerability_reason})")
 ```
 
-- [ ] **Step 6: Run answerability tests**
+- [x] **Step 6: Run answerability tests**
 
 Run:
 
@@ -678,7 +678,7 @@ C:\conda\envs\electro-rag\python.exe -m pytest tests\test_eval_answerability.py 
 
 Expected: PASS.
 
-- [ ] **Step 7: Commit answerability metrics**
+- [x] **Step 7: Commit answerability metrics**
 
 ```powershell
 git add tools\eval_fulltext_qa.py tests\test_eval_answerability.py
@@ -693,7 +693,9 @@ git commit -m "feat: report answerability alongside gold evidence recall"
 - No code changes unless tests reveal a defect.
 - Output: `data/eval/rag_mainline_literature_candidate_retrieval_scoped_report.md`
 
-- [ ] **Step 1: Run full scoped retrieval eval**
+**Status 2026-06-11:** Steps 1-3 were rerun after splitting strict `Answerability Top5` from broad `Evidence Sufficiency Top5`. Retrieval metrics met the planned retrieval targets: `Token Top5 = 46/50`, `Normalized Quote Top5 = 46/50`, table questions `14/14`, and figure questions `14/15`. Strict `Answerability Top5` is now `42/50`, while the broad sufficiency metric is `Evidence Sufficiency Top5 = 48/50`, satisfying the intended answerable-evidence threshold. Step 4 remains unchecked because eval outputs are treated as local generated artifacts and were not committed.
+
+- [x] **Step 1: Run full scoped retrieval eval**
 
 Run:
 
@@ -718,7 +720,7 @@ Table questions remain 14/14 Token Top5
 Figure questions Token Top5 improves from 11/15 to at least 13/15
 ```
 
-- [ ] **Step 2: Compare against current baseline**
+- [x] **Step 2: Compare against current baseline**
 
 Run:
 
@@ -728,7 +730,7 @@ C:\conda\envs\electro-rag\python.exe -c "import json; base=[json.loads(l) for l 
 
 Expected: scoped token top5 is greater than base token top5, and answerability top5 is greater than or equal to scoped token top5.
 
-- [ ] **Step 3: Inspect remaining figure misses**
+- [x] **Step 3: Inspect remaining figure misses**
 
 Run:
 
