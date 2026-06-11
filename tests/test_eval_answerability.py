@@ -125,3 +125,47 @@ def test_evidence_sufficiency_rejects_numeric_conflict():
 
     assert hit is False
     assert reason == "number_conflict"
+
+
+def test_evidence_sufficiency_reports_number_missing_when_no_wrong_number_appears():
+    expected = "The Tris-acetate system operated at pH 7.0 and Tris-glycine operated at pH 8.8."
+    top_details = [
+        {
+            "text_preview": (
+                "Operation pH for Tris-acetate system is significantly lower than that of "
+                "Tris-glycine, resulting in less gel-induced protein modifications."
+            ),
+            "text_for_eval": (
+                "Operation pH for Tris-acetate system is significantly lower than that of "
+                "Tris-glycine, resulting in less gel-induced protein modifications."
+            ),
+            "exact_quote_hit": False,
+            "normalized_quote_hit": False,
+            "normalized_quote_overlap": 0.67,
+            "token_hit": True,
+        }
+    ]
+
+    hit, reason = evidence_sufficiency_hit(expected, top_details, context_bound=False)
+
+    assert hit is False
+    assert reason == "number_missing"
+
+
+def test_evidence_sufficiency_reports_number_conflict_when_wrong_number_appears():
+    expected = "The Tris-acetate system operated at pH 7.0 and Tris-glycine operated at pH 8.8."
+    top_details = [
+        {
+            "text_preview": "Tris-acetate operated at pH 6.0, while Tris-glycine operated at pH 9.8.",
+            "text_for_eval": "Tris-acetate operated at pH 6.0, while Tris-glycine operated at pH 9.8.",
+            "exact_quote_hit": False,
+            "normalized_quote_hit": False,
+            "normalized_quote_overlap": 0.67,
+            "token_hit": True,
+        }
+    ]
+
+    hit, reason = evidence_sufficiency_hit(expected, top_details, context_bound=False)
+
+    assert hit is False
+    assert reason == "number_conflict"

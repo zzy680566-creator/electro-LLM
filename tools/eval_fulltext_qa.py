@@ -789,9 +789,9 @@ def evidence_sufficiency_hit(expected_answer: str, top_details: list[dict], cont
         str(detail.get("text_for_eval") or detail.get("text_preview", ""))
         for detail in top_details
     )
-    number_score = answerability_number_score(expected_answer, combined_text)
-    if re.search(r"\d", expected_answer) and number_score < 0.75:
-        return False, "number_conflict"
+    numbers_ok, number_reason = answerability_number_status(expected_answer, combined_text)
+    if re.search(r"\d", expected_answer) and not numbers_ok:
+        return False, number_reason
 
     if any(bool(detail.get("exact_quote_hit")) for detail in top_details):
         return True, "exact_quote_hit"
@@ -824,12 +824,31 @@ def answerability_number_score(expected_answer: str, text: str) -> float:
     return len(expected_numbers & text_numbers) / len(expected_numbers)
 
 
+def answerability_number_status(expected_answer: str, text: str) -> tuple[bool, str]:
+    expected_numbers = answerability_numbers(expected_answer)
+    if not expected_numbers:
+        return True, "no_expected_numbers"
+    text_numbers = answerability_numbers(text)
+    missing = expected_numbers - text_numbers
+    if not missing:
+        return True, "numbers_match"
+    if not text_numbers:
+        return False, "number_missing"
+    if expected_numbers & text_numbers:
+        return False, "number_missing"
+    return False, "number_conflict"
+
+
 def answerability_numbers(text: str) -> set[str]:
     normalized = normalize_quote_text(text)
     numbers = set(re.findall(r"\d+(?:\.\d+)?", normalized))
     numbers.update(
         normalize_number_word(match.group(0))
-        for match in re.finditer(r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten)\b", normalized)
+        for match in re.finditer(
+            r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+            r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b",
+            normalized,
+        )
     )
     return {number for number in numbers if number}
 
@@ -847,6 +866,14 @@ def normalize_number_word(token: str) -> str:
         "eight": "8",
         "nine": "9",
         "ten": "10",
+        "twenty": "20",
+        "thirty": "30",
+        "forty": "40",
+        "fifty": "50",
+        "sixty": "60",
+        "seventy": "70",
+        "eighty": "80",
+        "ninety": "90",
     }.get(token, token)
 
 
