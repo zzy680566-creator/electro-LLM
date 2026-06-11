@@ -415,6 +415,11 @@ def second_stage_rerank_score(
         if not profile["numbers"].intersection(extract_numbers(text_norm)):
             bonus -= 0.015
         reasons.append("method_evidence")
+    if profile["method_question"]:
+        method_bonus, method_reasons = method_parameter_match_score(query, text, metadata)
+        if method_bonus:
+            bonus += method_bonus
+            reasons.extend(method_reasons)
 
     if chunk_type in {"front_matter", "abbreviations"} and not profile["metadata_question"]:
         bonus -= 0.08
