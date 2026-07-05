@@ -1,3 +1,13 @@
+﻿# RAG 主线
+
+本项目的正式 RAG 主线见 [docs/rag-mainline.md](docs/rag-mainline.md)。
+
+主线定义为两条资料摄取入口汇入同一个 RAG 检索层：
+
+- PDF 文献：`PDF -> Marker -> literature chunks`
+- DOC/DOCX 操作手册：`DOCX -> manual ingest -> manual chunks`
+- 统一检索：`mainline chunks -> local-bge-m3 -> SQLite vector DB -> qwen3.5/Ollama`
+
 # 电泳大模型 MVP
 
 这是一个可本地演示的电泳技术助手原型，用来展示“电泳文献知识 + 企业仪器指南 + 故障排查”的初步产品形态。

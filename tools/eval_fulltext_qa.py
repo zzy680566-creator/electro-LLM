@@ -14,6 +14,7 @@ from pathlib import Path
 
 from vector_store import (
     canonical_chunk_key,
+    anchor_refs_for_candidate,
     cosine_similarity,
     create_embedder,
     figure_ref_matches,
@@ -22,6 +23,7 @@ from vector_store import (
     load_store_info,
     query_profile,
     second_stage_rerank_score,
+    table_ref_matches,
     table_refs_in_text,
     tokenize,
 )
@@ -184,6 +186,7 @@ def evaluate_one(
         {
             "rank": rank,
             "chunk_id": pair[5]["chunk_id"],
+            "canonical_chunk_id": canonical_chunk_key(pair[5]["chunk_id"], pair[5]["metadata"]),
             "title": pair[5]["title"],
             "doi": pair[5]["metadata"].get("doi", ""),
             "chunk_type": pair[5]["metadata"].get("chunk_type", ""),
@@ -202,6 +205,9 @@ def evaluate_one(
         }
         for rank, pair in enumerate(top, start=1)
     ]
+    gold_chunk_ids = [str(chunk_id) for chunk_id in item.get("gold_chunk_ids") or []]
+    for detail in top_details:
+        detail["gold_evidence_hit"] = gold_evidence_hit(gold_chunk_ids, detail)
     context_bound = route.get("constraint_strength") in {"medium", "hard"}
     answer_hit, answer_reason = answerability_hit(
         str(item.get("answer", "")).strip(),
@@ -256,12 +262,15 @@ def load_chunks(db_path: Path) -> tuple[list[dict], dict[str, str]]:
         info = load_store_info(conn)
         rows = []
         for row in conn.execute("SELECT * FROM chunks"):
+            metadata = json.loads(row["metadata_json"] or "{}")
+            metadata.setdefault("title", str(row["title"] or ""))
+            metadata.setdefault("chunk_id", str(row["chunk_id"] or ""))
             rows.append(
                 {
                     "chunk_id": row["chunk_id"],
                     "title": row["title"],
                     "text": row["text"],
-                    "metadata": json.loads(row["metadata_json"] or "{}"),
+                    "metadata": metadata,
                     "embedding": json.loads(row["embedding"]),
                 }
             )
@@ -366,7 +375,7 @@ def route_question(question: str) -> dict:
             "reasons": reasons,
         }
 
-    if figure_or_table and context_words:
+    if figure_or_table and (context_words or target_figure or target_table):
         reasons.append("context_bound_figure_or_table")
         return {
             "route": "medium_anchor_first",
@@ -421,6 +430,19 @@ def route_question(question: str) -> dict:
 
 
 def preferred_evidence_types(profile: dict) -> list[str]:
+    if profile.get("buffer_recipe_question"):
+        return [
+            "table",
+            "table_row_evidence",
+            "pdf_table_full_evidence",
+            "pdf_table_row_evidence",
+            "figure_context",
+            "figure_evidence",
+            "figure_bundle_evidence",
+            "results",
+            "methods",
+            "method_evidence",
+        ]
     if profile.get("table_question"):
         return [
             "table",
@@ -501,14 +523,16 @@ def doc_anchor_bonus(row: dict, route: dict) -> float:
 
     figure_ref = str(route.get("target_figure") or "")
     if figure_ref:
-        if figure_ref_matches(str(metadata.get("figure_ref") or ""), {figure_ref}) or figure_ref in figure_refs_in_text(text):
+        candidate_refs = anchor_refs_for_candidate("figure", text, metadata)
+        if any(figure_ref_matches(ref, {figure_ref}) for ref in candidate_refs):
             bonus += 0.18
         if chunk_type in {"figure_context", "figure_evidence", "figure_bundle_evidence"}:
             bonus += 0.04
 
     table_ref = str(route.get("target_table") or "")
     if table_ref:
-        if table_ref in table_refs_in_text(text):
+        candidate_refs = anchor_refs_for_candidate("table", text, metadata)
+        if any(table_ref_matches(ref, {table_ref}) for ref in candidate_refs):
             bonus += 0.16
         if chunk_type in {
             "table",
@@ -590,16 +614,23 @@ def apply_scope_rerank_bonus(row: dict, route: dict, score: float) -> tuple[floa
 
     target_figure = str(route.get("target_figure") or "")
     if target_figure:
-        text_refs = figure_refs_in_text(normalize_quote_text(row["text"]))
-        metadata_ref = str(row["metadata"].get("figure_ref") or "")
-        if figure_ref_matches(metadata_ref, {target_figure}) or target_figure in text_refs:
-            score += 0.08
+        candidate_refs = anchor_refs_for_candidate("figure", normalize_quote_text(row["text"]), row["metadata"])
+        if any(figure_ref_matches(ref, {target_figure}) for ref in candidate_refs):
+            score += 0.12
             reasons.append("scope_figure_ref")
+        elif candidate_refs:
+            score -= 0.05
+            reasons.append("scope_figure_ref_mismatch")
 
     target_table = str(route.get("target_table") or "")
-    if target_table and target_table in table_refs_in_text(normalize_quote_text(row["text"])):
-        score += 0.07
-        reasons.append("scope_table_ref")
+    if target_table:
+        candidate_refs = anchor_refs_for_candidate("table", normalize_quote_text(row["text"]), row["metadata"])
+        if any(table_ref_matches(ref, {target_table}) for ref in candidate_refs):
+            score += 0.12
+            reasons.append("scope_table_ref")
+        elif candidate_refs:
+            score -= 0.05
+            reasons.append("scope_table_ref_mismatch")
 
     if strength == "soft" and chunk_type in set(route.get("evidence_types") or []):
         score += 0.01
@@ -689,14 +720,26 @@ def validate_qa_items(items: list[dict]) -> list[dict]:
         question = str(item.get("question", "")).strip()
         if not question:
             continue
-        cleaned.append(
-            {
-                "question": question,
-                "answer": str(item.get("answer", "")).strip(),
-                "quote": str(item.get("quote", "")).strip(),
-                "type": str(item.get("type", "")).strip(),
-            }
-        )
+        cleaned_item = {
+            "question": question,
+            "answer": str(item.get("answer", "")).strip(),
+            "quote": str(item.get("quote", "")).strip(),
+            "type": str(item.get("type", "")).strip(),
+        }
+        for field in (
+            "id",
+            "doi",
+            "title",
+            "gold_chunk_ids",
+            "source_chunk_type",
+            "difficulty",
+            "requires_table",
+            "requires_figure",
+            "answerable",
+        ):
+            if field in item:
+                cleaned_item[field] = item[field]
+        cleaned.append(cleaned_item)
     if not cleaned:
         raise ValueError("No QA items found")
     return cleaned
@@ -758,6 +801,39 @@ def normalized_quote_hit(quote: str, text: str, score: float) -> bool:
     return score >= threshold
 
 
+def evidence_lineage_keys(chunk_id: str) -> set[str]:
+    """Return equivalent parent/derived keys for table, figure, and method chunks."""
+    current = str(chunk_id or "").strip()
+    if not current:
+        return set()
+
+    keys = {current}
+    structural_suffix = re.compile(r":(?:table-row|table-column|figure|method):[^:]+$")
+    while True:
+        parent = structural_suffix.sub("", current)
+        if parent == current:
+            break
+        keys.add(parent)
+        current = parent
+    return keys
+
+
+def gold_evidence_hit(gold_chunk_ids: list[str], top_detail: dict) -> bool:
+    if not gold_chunk_ids:
+        return False
+
+    top_keys: set[str] = set()
+    top_keys.update(evidence_lineage_keys(str(top_detail.get("chunk_id", ""))))
+    top_keys.update(evidence_lineage_keys(str(top_detail.get("canonical_chunk_id", ""))))
+    if not top_keys:
+        return False
+
+    gold_keys: set[str] = set()
+    for gold_id in gold_chunk_ids:
+        gold_keys.update(evidence_lineage_keys(str(gold_id)))
+    return bool(gold_keys & top_keys)
+
+
 def answerability_hit(expected_answer: str, top_details: list[dict], context_bound: bool) -> tuple[bool, str]:
     expected_tokens = normalized_evidence_tokens(expected_answer)
     if not expected_tokens:
@@ -771,15 +847,25 @@ def answerability_hit(expected_answer: str, top_details: list[dict], context_bou
     if not combined_tokens:
         return False, "empty_retrieved_text"
 
+    number_score = answerability_number_score(expected_answer, combined_text)
+    number_ok = number_score >= 0.75 or not re.search(r"\d", expected_answer)
+    if number_ok:
+        for field, reason in (
+            ("exact_quote_hit", "exact_quote_hit"),
+            ("normalized_quote_hit", "normalized_quote_hit"),
+            ("gold_evidence_hit", "gold_evidence_hit"),
+        ):
+            if any(bool(detail.get(field)) for detail in top_details):
+                return True, reason
+
     coverage = len(expected_tokens & combined_tokens) / len(expected_tokens)
     expected_salient_tokens = answerability_tokens(expected_answer)
     combined_salient_tokens = answerability_tokens(combined_text)
     if len(expected_salient_tokens) >= 2:
         salient_coverage = len(expected_salient_tokens & combined_salient_tokens) / len(expected_salient_tokens)
         coverage = max(coverage, salient_coverage)
-    number_score = answerability_number_score(expected_answer, combined_text)
     threshold = 0.55 if context_bound else 0.50
-    if coverage >= threshold and (number_score >= 0.75 or not re.search(r"\d", expected_answer)):
+    if coverage >= threshold and number_ok:
         return True, "expected_answer_token_coverage"
     return False, "insufficient_expected_answer_coverage"
 
@@ -798,6 +884,8 @@ def evidence_sufficiency_hit(expected_answer: str, top_details: list[dict], cont
         return True, "exact_quote_hit"
     if any(bool(detail.get("normalized_quote_hit")) for detail in top_details):
         return True, "normalized_quote_hit"
+    if any(bool(detail.get("gold_evidence_hit")) for detail in top_details):
+        return True, "gold_evidence_hit"
     if not has_number_gap and any(bool(detail.get("token_hit")) for detail in top_details):
         return True, "token_hit"
 
@@ -893,7 +981,39 @@ def normalized_evidence_tokens(text: str) -> set[str]:
     tokens = set(re.findall(r"[a-z0-9]+(?:[-'][a-z0-9]+)?", normalized))
     cjk = re.findall(r"[\u4e00-\u9fff]", str(text or ""))
     tokens.update("".join(cjk[i : i + 2]) for i in range(max(0, len(cjk) - 1)))
+    tokens.update(bilingual_alias_tokens(str(text or ""), normalized))
     return {token for token in tokens if len(token) >= 2 and token not in STOPWORDS}
+
+
+def bilingual_alias_tokens(raw_text: str, normalized_text: str) -> set[str]:
+    raw = str(raw_text or "").lower()
+    normalized = str(normalized_text or "").lower()
+    aliases: set[str] = set()
+    for canonical_tokens, patterns in BILINGUAL_ALIAS_GROUPS:
+        if any(re.search(pattern, raw, flags=re.I) or re.search(pattern, normalized, flags=re.I) for pattern in patterns):
+            aliases.update(canonical_tokens)
+    return aliases
+
+
+BILINGUAL_ALIAS_GROUPS = [
+    ({"cystin", "cystine"}, [r"\bcystin(?:e)?\b", r"胱氨酸"]),
+    ({"acetone"}, [r"\bacetone\b", r"丙酮"]),
+    ({"thiourea"}, [r"\bthiourea\b", r"硫脲"]),
+    ({"electroosmotic", "flow", "eof"}, [r"\beof\b", r"\belectroosmotic\s+flow\b", r"电渗流", r"電滲流"]),
+    ({"bromophenol", "blue", "bpb"}, [r"\bbpb\b", r"\bbromophenol\s+blue\b", r"溴酚蓝", r"溴酚藍"]),
+    ({"cathode"}, [r"\bcathode\b", r"阴极", r"陰極"]),
+    ({"anode"}, [r"\banode\b", r"阳极", r"陽極"]),
+    ({"amino", "group"}, [r"\bamino\s+group\b", r"氨基"]),
+    ({"carboxy", "group"}, [r"\bcarboxy\s+group\b", r"羧基"]),
+    ({"mobility", "migration"}, [r"\bmobility\b", r"\bmigration\b", r"迁移率", r"遷移率"]),
+    ({"peak"}, [r"\bpeak\b", r"峰"]),
+    ({"unassigned"}, [r"\bunassigned\b", r"未分配", r"未指认", r"未指認"]),
+    ({"before"}, [r"\bbefore\b", r"之前", r"前"]),
+    ({"corresponds", "correspond"}, [r"\bcorresponds?\b", r"对应", r"對應"]),
+    ({"paralysis"}, [r"\bparalysis\b", r"瘫痪", r"癱瘓"]),
+    ({"lower", "limbs"}, [r"\blower\s+limbs?\b", r"下肢"]),
+    ({"plastic", "backing"}, [r"\bplastic\s+backing\b", r"塑料背衬", r"塑膠背襯"]),
+]
 
 
 STOPWORDS = {

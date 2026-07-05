@@ -32,3 +32,5 @@ data/eval/figure_miss_probe_reworded_*.jsonl
 data/eval/figure_miss_probe_reworded_*.md
 __pycache__/
 *.pyc
+.pytest_cache/
+pytest-cache-files-*/

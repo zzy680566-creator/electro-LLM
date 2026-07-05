@@ -1,4 +1,4 @@
-# 电泳文献采集工具
+﻿# 电泳文献采集工具
 
 这个工具用于为后续 RAG 知识库准备电泳相关文献资料。当前版本抓取公开 API 的文献元数据和摘要，不抓取付费全文。
 
@@ -86,3 +86,112 @@ rag_chunks.jsonl
 - 文献去重和人工审核状态
 - 主题标签体系，例如 SDS-PAGE、琼脂糖、毛细管电泳、仪器安全
 - 与企业仪器说明书、SOP、FAQ 使用同一套 chunk schema
+
+## 按人工审查结果过滤 chunks
+
+如果你已经在 `literature_records.csv` 中新增了 `refined_recommendation` 列，并把建议入库的文献标记为 `A-建议入库`，可以运行：
+
+```powershell
+python tools/filter_approved_chunks.py `
+  --reviewed-csv data/raw/literature_records.csv `
+  --chunks data/raw/rag_chunks.jsonl `
+  --out data/processed/approved_rag_chunks.jsonl
+```
+
+输出文件：
+
+```text
+data/processed/approved_rag_chunks.jsonl
+```
+
+这个文件就是下一步生成 embedding 和写入向量数据库的推荐输入。
+
+## 生成 embedding 并写入本地向量库
+
+先用已审核通过的 chunks 建库：
+
+```powershell
+python tools/vector_store.py build `
+  --chunks data/processed/approved_rag_chunks.jsonl `
+  --db data/vector/electrophoresis_chunks.sqlite3 `
+  --reset
+```
+
+默认使用零依赖的本地 hash embedding，适合验证完整 RAG 数据流。建库后可以检索测试：
+
+```powershell
+python tools/vector_store.py search "SDS-PAGE 条带拖尾怎么办" `
+  --db data/vector/electrophoresis_chunks.sqlite3 `
+  --top-k 5
+```
+
+如果后续要接真实 embedding 服务，可以使用 OpenAI-compatible 接口：
+
+```powershell
+$env:OPENAI_API_KEY="你的 API Key"
+$env:OPENAI_BASE_URL="https://api.openai.com/v1"
+$env:OPENAI_EMBEDDING_MODEL="text-embedding-3-small"
+
+python tools/vector_store.py build `
+  --provider openai-compatible `
+  --chunks data/processed/approved_rag_chunks.jsonl `
+  --db data/vector/electrophoresis_chunks.sqlite3 `
+  --reset
+```
+
+本地向量库是 SQLite 文件，包含：
+
+- `chunks`：chunk 文本、来源 metadata、embedding
+- `store_info`：embedding provider、维度、来源文件和更新时间
+
+## 本地部署 bge-m3
+
+推荐新建 Python 3.10 或 3.11 环境。当前项目机器上的 Python 3.13 可能会遇到 PyTorch 兼容问题。
+
+使用 conda 的示例：
+
+```powershell
+conda create -n electro-rag python=3.11 -y
+conda activate electro-rag
+pip install -r requirements-bge-m3.txt
+```
+
+首次运行会从 Hugging Face 下载 `BAAI/bge-m3` 模型。可以通过环境变量指定模型路径或设备：
+
+```powershell
+$env:LOCAL_BGE_M3_MODEL="BAAI/bge-m3"
+$env:LOCAL_BGE_M3_DEVICE="cuda"
+```
+
+如果你已经提前把模型下载到本地，也可以把 `LOCAL_BGE_M3_MODEL` 指向本地模型目录：
+
+```powershell
+$env:LOCAL_BGE_M3_MODEL="D:\models\bge-m3"
+```
+
+用本地 bge-m3 重建向量库：
+
+```powershell
+python tools/vector_store.py build `
+  --provider local-bge-m3 `
+  --chunks data/processed/approved_rag_chunks.jsonl `
+  --db data/vector/electrophoresis_chunks.sqlite3 `
+  --reset
+```
+
+检索时也必须使用同一个 provider：
+
+```powershell
+python tools/vector_store.py search "SDS-PAGE 条带拖尾怎么办" `
+  --provider local-bge-m3 `
+  --db data/vector/electrophoresis_chunks.sqlite3 `
+  --top-k 5
+```
+
+如果有 NVIDIA GPU，并且 PyTorch 已正确安装 CUDA 版本，可以设置：
+
+```powershell
+$env:LOCAL_BGE_M3_DEVICE="cuda"
+```
+
+注意：本地 bge-m3 第一次加载模型会比较慢；项目默认会优先使用 CUDA，只有在没有可用 CUDA 时才回退到 CPU。

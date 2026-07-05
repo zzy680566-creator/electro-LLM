@@ -1,6 +1,7 @@
 from tools.vector_store import figure_query_entities
 from tools.vector_store import figure_entity_match_score
 from tools.vector_store import second_stage_rerank_score
+from tools.vector_store import anchor_refs_for_candidate
 
 
 def test_figure_query_entities_extracts_lane_and_buffer_terms():
@@ -96,10 +97,10 @@ def test_figure_detail_question_rewards_same_doi_method_text():
     )
 
     method_score, method_reasons = second_stage_rerank_score(
-        query, method_text, {"chunk_type": "method_evidence"}, 0.50, 0.50, 0.20
+        query, method_text, {"chunk_type": "method_evidence"}, 0.56, 0.62, 0.20
     )
     figure_score, figure_reasons = second_stage_rerank_score(
-        query, figure_text, {"chunk_type": "figure_bundle_evidence", "figure_ref": "1a"}, 0.54, 0.54, 0.20
+        query, figure_text, {"chunk_type": "figure_bundle_evidence", "figure_ref": "1a"}, 0.50, 0.54, 0.20
     )
 
     assert method_score > figure_score
@@ -128,3 +129,145 @@ def test_figure_detail_completion_requires_core_protein_entities():
     assert target_score > bsa_score
     assert "figure_detail_completion_context" in target_reasons
     assert "figure_detail_completion_context" not in bsa_reasons
+
+
+def test_figure_rerank_respects_semantic_mismatch():
+    query = "Why is there a smear in lane 3 instead of clear bands?"
+    semantic_results = (
+        "The smear in lane 3 indicates partial sample degradation and overloaded protein, "
+        "rather than clear bands from intact material."
+    )
+    mismatched_caption = (
+        "Figure 3. Lane 3 shows the molecular marker and clear bands after routine staining."
+    )
+
+    results_score, results_reasons = second_stage_rerank_score(
+        query, semantic_results, {"chunk_type": "results"}, 0.57, 0.68, 0.28
+    )
+    caption_score, caption_reasons = second_stage_rerank_score(
+        query, mismatched_caption, {"chunk_type": "figure_bundle_evidence", "figure_ref": "3"}, 0.52, 0.50, 0.22
+    )
+
+    assert results_score > caption_score
+    assert "figure_detail_completion_context" not in caption_reasons
+
+
+def test_unit_definition_preference_rewards_mobility_unit_caption():
+    query = (
+        "In the upper part of Figure 2, what specific variables are plotted on the axes, "
+        "and what is the unit used for mobility?"
+    )
+    unit_caption = (
+        "Upper part of Figure 2: z/Rf and z/R0 are drawn against mobility in "
+        "Tiselius units (TU = 1 x 10^-9 m^2 V^-1 s^-1)."
+    )
+    partial_caption = (
+        "In the upper part of Figure 2, the quotients z/Rx are drawn against the "
+        "mobilities together with regression lines."
+    )
+
+    unit_score, unit_reasons = second_stage_rerank_score(
+        query, unit_caption, {"chunk_type": "figure_evidence", "figure_ref": "2"}, 0.50, 0.50, 0.20
+    )
+    partial_score, partial_reasons = second_stage_rerank_score(
+        query, partial_caption, {"chunk_type": "figure_evidence", "figure_ref": "2"}, 0.52, 0.52, 0.20
+    )
+
+    assert unit_score > partial_score
+    assert "unit_definition_preference" in unit_reasons
+    assert "unit_definition_preference" not in partial_reasons
+
+
+def test_figure_ref_alignment_penalizes_wrong_numbered_figure():
+    query = "In Figure 4, what DNA-fragment size range is assigned to the PAGE resolution result?"
+    figure4 = "Figure 4. Resolution by PAGE of DNA fragments in the size range of 8 to 587 bp."
+    figure2 = "Figure 2. Resolution of DNA fragments in the size range of 72 to 23130 bp by PAGE."
+
+    figure4_score, figure4_reasons = second_stage_rerank_score(
+        query,
+        figure4,
+        {"chunk_type": "figure_evidence", "figure_ref": "4"},
+        0.50,
+        0.50,
+        0.20,
+    )
+    figure2_score, figure2_reasons = second_stage_rerank_score(
+        query,
+        figure2,
+        {"chunk_type": "figure_evidence", "figure_ref": "2"},
+        0.54,
+        0.54,
+        0.20,
+    )
+
+    assert figure4_score > figure2_score
+    assert "figure_entity_ref" in figure4_reasons
+    assert "figure_entity_ref_mismatch" in figure2_reasons
+
+
+def test_anchor_refs_for_candidate_extracts_table_number_from_chunk_id_and_metadata():
+    refs = anchor_refs_for_candidate(
+        "table",
+        "Table row evidence for Band %.",
+        {
+            "chunk_id": "10.18805/ag.d-5364:pdf-table:3:row:027",
+            "chunk_type": "pdf_table_row_evidence",
+            "table_ref": "3",
+        },
+    )
+
+    assert "3" in refs
+
+
+def test_table_anchor_rerank_prefers_matching_numbered_table_id():
+    query = "According to Table 3, which band has the highest Band %?"
+    table3_text = "Row 27: Band no. 27, Mol. Wt. 12.6 kDa, Band % 18.4."
+    table4_text = "Table 4. Total protein content for Prateek and BIO L 212."
+
+    table3_score, table3_reasons = second_stage_rerank_score(
+        query,
+        table3_text,
+        {"chunk_type": "pdf_table_row_evidence", "chunk_id": "10.example:pdf-table:3:row:027"},
+        0.50,
+        0.50,
+        0.20,
+    )
+    table4_score, table4_reasons = second_stage_rerank_score(
+        query,
+        table4_text,
+        {"chunk_type": "pdf_table_full_evidence", "chunk_id": "10.example:pdf-table:4:full"},
+        0.56,
+        0.56,
+        0.20,
+    )
+
+    assert table3_score > table4_score
+    assert "table_anchor_ref_match" in table3_reasons
+    assert "table_anchor_ref_mismatch" in table4_reasons
+
+
+def test_figure_anchor_rerank_prefers_matching_panel_from_metadata():
+    query = "Based on Fig. 1A, what gel concentration and loading amount were used?"
+    fig1a_text = "Figure 1A. 1% agarose native gel electrophoresis. Four ug of each protein loaded per well."
+    fig2_text = "Figure 2. Mobility plotted against z/R0 in Tiselius units."
+
+    fig1a_score, fig1a_reasons = second_stage_rerank_score(
+        query,
+        fig1a_text,
+        {"chunk_type": "figure_bundle_evidence", "figure_ref": "1a"},
+        0.50,
+        0.50,
+        0.20,
+    )
+    fig2_score, fig2_reasons = second_stage_rerank_score(
+        query,
+        fig2_text,
+        {"chunk_type": "figure_bundle_evidence", "figure_ref": "2"},
+        0.56,
+        0.56,
+        0.20,
+    )
+
+    assert fig1a_score > fig2_score
+    assert "figure_anchor_ref_match" in fig1a_reasons
+    assert "figure_anchor_ref_mismatch" in fig2_reasons

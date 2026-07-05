@@ -3,7 +3,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from eval_fulltext_qa import answerability_hit, evidence_sufficiency_hit
+from eval_fulltext_qa import (
+    answerability_hit,
+    evidence_sufficiency_hit,
+    gold_evidence_hit,
+    normalized_evidence_tokens,
+    route_question,
+    validate_qa_items,
+)
 
 
 def test_answerability_hit_accepts_same_answer_alternate_wording():
@@ -24,6 +31,25 @@ def test_answerability_hit_accepts_same_answer_alternate_wording():
 
     assert hit is True
     assert reason == "expected_answer_token_coverage"
+
+
+def test_normalized_evidence_tokens_adds_scientific_bilingual_aliases():
+    expected_tokens = normalized_evidence_tokens("The unassigned peak before C is cystin.")
+    answer_tokens = normalized_evidence_tokens("C峰之前的未分配峰对应的是胱氨酸。")
+
+    assert "cystin" in expected_tokens
+    assert "cystin" in answer_tokens
+
+
+def test_score_like_token_coverage_accepts_bilingual_aliases():
+    expected = "The unassigned peak appearing before peak C corresponds to cystin."
+    answer = "C峰之前的未分配峰对应的是胱氨酸。"
+
+    expected_tokens = normalized_evidence_tokens(expected)
+    answer_tokens = normalized_evidence_tokens(answer)
+    coverage = len(expected_tokens & answer_tokens) / len(expected_tokens)
+
+    assert coverage >= 0.20
 
 
 def test_answerability_hit_rejects_wrong_context_for_context_bound_question():
@@ -84,6 +110,24 @@ def test_answerability_hit_uses_text_for_eval_when_preview_is_truncated():
 
     assert hit is True
     assert reason == "expected_answer_token_coverage"
+
+
+def test_answerability_hit_accepts_gold_equivalent_evidence():
+    expected = "Lane 1 is FS, lane 4 is Fb1, and lane 6 is F."
+    top_details = [
+        {
+            "text_preview": "Figure 2. (1)FS, (4)Fb1, (6)F.",
+            "text_for_eval": "Figure 2. (1)FS, (4)Fb1, (6)F.",
+            "exact_quote_hit": False,
+            "normalized_quote_hit": False,
+            "gold_evidence_hit": True,
+        }
+    ]
+
+    hit, reason = answerability_hit(expected, top_details, context_bound=True)
+
+    assert hit is True
+    assert reason == "gold_evidence_hit"
 
 
 def test_evidence_sufficiency_accepts_exact_quote_for_cross_language_answer():
@@ -188,3 +232,74 @@ def test_evidence_sufficiency_accepts_high_overlap_when_number_is_missing():
 
     assert hit is True
     assert reason == "high_normalized_quote_overlap"
+
+
+def test_gold_evidence_hit_accepts_parent_table_for_gold_table_row():
+    top_detail = {
+        "chunk_id": "10.1002/elps.1150191015:fulltext:9",
+        "canonical_chunk_id": "10.1002/elps.1150191015:fulltext:9",
+    }
+
+    assert gold_evidence_hit(
+        ["10.1002/elps.1150191015:fulltext:9:table-row:001"],
+        top_detail,
+    )
+
+
+def test_validate_qa_items_preserves_gold_chunk_ids():
+    cleaned = validate_qa_items(
+        [
+            {
+                "question": "Question?",
+                "answer": "Answer.",
+                "quote": "Quote.",
+                "type": "table_numeric",
+                "gold_chunk_ids": ["chunk:fulltext:9:table-row:001"],
+            }
+        ]
+    )
+
+    assert cleaned[0]["gold_chunk_ids"] == ["chunk:fulltext:9:table-row:001"]
+
+
+def test_gold_evidence_hit_accepts_derived_row_for_gold_table_row():
+    top_detail = {
+        "chunk_id": "10.1021/ac049214f:fulltext:20:table-row:002:table-row:011",
+        "canonical_chunk_id": "10.1021/ac049214f:fulltext:20:table-row:002",
+    }
+
+    assert gold_evidence_hit(
+        ["10.1021/ac049214f:fulltext:20:table-row:002"],
+        top_detail,
+    )
+
+
+def test_evidence_sufficiency_accepts_gold_equivalent_chunk():
+    expected = "The first average constant-voltage entry lists 132.8 s with 1.3% RSD."
+    top_details = [
+        {
+            "text_preview": "Table row with 132.8 (1.3).",
+            "text_for_eval": "Table row with 132.8 (1.3).",
+            "exact_quote_hit": False,
+            "normalized_quote_hit": False,
+            "normalized_quote_overlap": 0.50,
+            "token_hit": False,
+            "gold_evidence_hit": True,
+        }
+    ]
+
+    hit, reason = evidence_sufficiency_hit(expected, top_details, context_bound=True)
+
+    assert hit is True
+    assert reason == "gold_evidence_hit"
+
+def test_route_question_extracts_english_figure_reference_for_unit_question():
+    route = route_question(
+        "In the upper part of Figure 2, what specific variables are plotted on the axes, "
+        "and what is the unit used for mobility?"
+    )
+
+    assert route["route"] == "medium_anchor_first"
+    assert route["constraint_strength"] == "medium"
+    assert route["target_figure"] == "2"
+    assert "figure_evidence" in route["evidence_types"]

@@ -22,12 +22,72 @@ from pathlib import Path
 from typing import Iterable
 
 
-DEFAULT_DB_PATH = "data/vector/electrophoresis_chunks.sqlite3"
+DEFAULT_DB_PATH = "data/vector/rag_mainline_literature_plus_thermofisher_20260703_bge.sqlite3"
+ROLLBACK_DB_PATH = "data/vector/rag_mainline_literature_frozen_20260630_bge.sqlite3"
 DEFAULT_CHUNKS_PATH = "data/processed/approved_rag_chunks.jsonl"
 DEFAULT_DIMENSIONS = 384
 DEFAULT_VECTOR_WEIGHT = 0.6
 DEFAULT_KEYWORD_WEIGHT = 0.4
 DEFAULT_CANDIDATE_K = 30
+MAX_FIGURE_BONUS = 0.20
+MAX_METHOD_BONUS = 0.20
+
+QUERY_TOPIC_PATTERNS = {
+    "SDS-PAGE": [
+        r"\bsds[-\s]?page\b",
+        r"\blaemmli\b",
+        r"\btris[-\s]?glycine\b",
+        r"\btris[-\s]?acetate\b",
+    ],
+    "PAGE-casting": [
+        r"\bpolyacrylamide\b",
+        r"\bacrylamide\b",
+        r"\baps\b",
+        r"\btemed\b",
+        r"\bgel\s+casting\b",
+        r"\bstacking\s+gel\b",
+        r"\bresolving\s+gel\b",
+    ],
+    "Western-transfer": [
+        r"\bwestern\s+blot\b",
+        r"\btransfer\b",
+        r"\bpvdf\b",
+        r"\bnitrocellulose\b",
+        r"\belectrotransfer\b",
+    ],
+    "Native-PAGE": [r"\bnative\s+page\b", r"\bnative\s+gel\b"],
+    "Blue-Native-PAGE": [r"\bblue\s+native\b", r"\bbn[-\s]?page\b", r"\bcoomassie\s+g[-\s]?250\b"],
+    "IEF-2D": [r"\bisoelectric\s+focusing\b", r"\bief\b", r"\b2[-\s]?d\b", r"\bipg\b"],
+    "staining-imaging": [r"\bstain(?:ing)?\b", r"\bcoomassie\b", r"\bsilver\s+stain\b", r"\bimaging\b"],
+    "agarose-DNA": [r"\bagarose\b", r"\bdna\b", r"\btae\b", r"\btbe\b", r"\bethidium\b"],
+    "RNA-denaturing-gel": [r"\brna\b", r"\bformaldehyde\b", r"\bdenaturing\s+agarose\b"],
+    "PFGE": [r"\bpfge\b", r"\bpulsed[-\s]?field\b", r"\bchef\b", r"\bdna\s+plug\b"],
+    "capillary-electrophoresis": [r"\bcapillary\s+electrophoresis\b", r"\bce[-\s]?sds\b"],
+    "microchip-electrophoresis": [r"\bmicrochip\b", r"\bmicrofluidic\b", r"\bmicrofabricated\b"],
+    "clinical-electrophoresis": [r"\bserum\s+protein\b", r"\bimmunofixation\b", r"\bhemoglobin\b"],
+    "safety-SOP": [r"\bsafety\b", r"\bhazard\b", r"\bhigh\s+voltage\b", r"\bwaste\s+disposal\b"],
+}
+
+QUERY_INTENT_PATTERNS = {
+    "protocol": [r"\bprotocol\b", r"\bprocedure\b", r"\bmethod\b", r"\bcondition\b"],
+    "troubleshooting": [
+        r"\btroubleshoot(?:ing)?\b",
+        r"\bsmear(?:ing)?\b",
+        r"\bweak\s+bands?\b",
+        r"\bno\s+bands?\b",
+        r"\bhigh\s+background\b",
+        r"\bfix\b",
+        r"\bsolve\b",
+        r"\u6392\u67e5",
+        r"\u89e3\u51b3",
+        r"\u600e\u4e48\u529e",
+    ],
+    "optimization": [r"\boptimi[sz]", r"\bimprov", r"\badjust", r"\beffect\s+of\b"],
+    "comparison": [r"\bcompar", r"\bversus\b", r"\bvs\.?\b"],
+    "application": [r"\bapplication\b", r"\banalys", r"\bidentification\b"],
+    "review": [r"\breview\b", r"\boverview\b", r"\bchapter\b"],
+    "safety": [r"\bsafety\b", r"\bhazard\b", r"\btoxicity\b", r"\bppe\b"],
+}
 
 CHINESE_SYNONYMS = {
     "电泳": ["electrophoresis", "gel"],
@@ -152,6 +212,7 @@ def search_store(args: argparse.Namespace) -> None:
             vector_score = cosine_similarity(query_vector, vector)
             keyword_score = lexical_overlap(query_tokens, str(row["text"]))
             metadata = json.loads(row["metadata_json"] or "{}")
+            metadata.setdefault("title", str(row["title"] or ""))
             score = DEFAULT_VECTOR_WEIGHT * vector_score + DEFAULT_KEYWORD_WEIGHT * keyword_score + chunk_type_adjustment(metadata)
             rerank_score, rerank_reasons = second_stage_rerank_score(
                 args.query,
@@ -277,40 +338,54 @@ def second_stage_rerank_score(
     chunk_type = str(metadata.get("chunk_type", ""))
     text_norm = normalize_retrieval_text(text)
     reasons: list[str] = []
-    bonus = 0.0
+    general_bonus = 0.0
+    figure_bonus = 0.0
+    method_bonus_total = 0.0
+    table_bonus = 0.0
 
     if is_visual_only_chunk(text, metadata):
-        bonus -= 0.12
+        general_bonus -= 0.12
         reasons.append("visual_only_penalty")
 
     if profile["figure_question"]:
+        if profile["figure_refs"]:
+            metadata_ref = str(metadata.get("figure_ref") or "").strip()
+            candidate_refs = anchor_refs_for_candidate("figure", text_norm, metadata)
+            if any(figure_ref_matches(ref, profile["figure_refs"]) for ref in candidate_refs):
+                reasons.append("figure_anchor_ref_match")
+                general_bonus += 0.025
+                reasons.append("figure_ref_alignment")
+            elif candidate_refs:
+                general_bonus -= 0.09
+                reasons.append("figure_anchor_ref_mismatch")
+                reasons.append("figure_ref_mismatch_penalty")
         if chunk_type in {"figure_context", "figure_evidence", "figure_bundle_evidence"}:
-            bonus += 0.05
+            figure_bonus += 0.05
             reasons.append("figure_type")
         if chunk_type == "figure_evidence":
-            bonus += 0.015
+            figure_bonus += 0.015
             reasons.append("figure_evidence")
         if chunk_type == "figure_bundle_evidence":
             bundle_ref = str(metadata.get("figure_ref") or "")
             if profile["figure_refs"]:
                 if figure_ref_matches(bundle_ref, profile["figure_refs"]):
-                    bonus += 0.10
+                    figure_bonus += 0.10
                     reasons.append("figure_bundle_ref_match")
                 else:
-                    bonus -= 0.06
+                    figure_bonus -= 0.06
                     reasons.append("figure_bundle_ref_mismatch")
             else:
-                bonus += 0.03
+                figure_bonus += 0.03
                 reasons.append("figure_bundle_evidence")
         if profile["figure_refs"] and any(ref in figure_refs_in_text(text_norm) for ref in profile["figure_refs"]):
-            bonus += 0.10
+            figure_bonus += 0.10
             reasons.append("figure_ref_match")
         if has_caption_text(text_norm, "figure"):
-            bonus += 0.04
+            figure_bonus += 0.04
             reasons.append("figure_caption")
         entity_bonus, entity_reasons = figure_entity_match_score(query, text, metadata)
         if entity_bonus:
-            bonus += entity_bonus
+            figure_bonus += entity_bonus
             reasons.extend(entity_reasons)
         if profile["figure_explanation_question"] and chunk_type in {"body", "methods", "method_evidence", "results"}:
             text_tokens = set(tokenize(text))
@@ -318,14 +393,14 @@ def second_stage_rerank_score(
             has_entity_terms = bool(entity_terms.intersection(text_tokens))
             has_explanation_terms = bool(
                 re.search(
-                    r"\b(because|due to|therefore|result|results|showed|observed|mobility|migrated|close to|pi)\b|"
+                    r"\b(because|due to|therefore|result|results|showed|observed|indicates|mobility|migrated|close to|pi)\b|"
                     r"因为|由于|因此|所以|结果|显示|观察|迁移|等电点",
                     text_norm,
                     flags=re.I,
                 )
             )
             if has_entity_terms and has_explanation_terms:
-                bonus += 0.45
+                figure_bonus += 0.20
                 reasons.append("figure_explanation_context")
         if profile["figure_detail_question"] and chunk_type in {
             "body",
@@ -361,70 +436,204 @@ def second_stage_rerank_score(
             )
             has_numbers = bool(profile["numbers"].intersection(extract_numbers(text_norm)))
             if has_entity_terms and has_detail_terms and has_numbers:
-                bonus += 0.45
+                figure_bonus += 0.20
                 reasons.append("figure_detail_completion_context")
+        if profile["buffer_recipe_question"] and chunk_type in {
+            "figure_context",
+            "figure_evidence",
+            "figure_bundle_evidence",
+        }:
+            has_recipe_units = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:mm|%)\b|\bph\s*\d", text_norm, flags=re.I))
+            if not has_recipe_units:
+                general_bonus -= 0.08
+                reasons.append("buffer_recipe_missing_composition")
 
     if profile["table_question"]:
         if chunk_type in {"table", "pdf_table_full_evidence"}:
-            bonus += 0.08
+            table_bonus += 0.08
             reasons.append("table_type")
         if chunk_type in {"table_row_evidence", "pdf_table_row_evidence", "table_column_evidence"}:
-            bonus += 0.035
+            table_bonus += 0.035
             if not profile["key_terms"].intersection(set(tokenize(text))):
-                bonus -= 0.03
+                table_bonus -= 0.03
             reasons.append("table_row_evidence")
         if chunk_type == "table_column_evidence":
-            bonus += 0.06
+            table_bonus += 0.06
             reasons.append("table_column_evidence")
         if chunk_type == "pdf_table_extreme_evidence":
-            bonus += 0.11
+            table_bonus += 0.11
             reasons.append("table_extreme_evidence")
             if re.search(r"\b(max|maximum|highest|largest|min|minimum|lowest|smallest)\b|最大|最高|最小|最低", profile["raw"]):
-                bonus += 0.08
+                table_bonus += 0.08
                 reasons.append("table_extreme_query")
         if chunk_type.startswith("pdf_table_"):
-            bonus += 0.06
+            table_bonus += 0.06
             reasons.append("structured_pdf_table")
-        if profile["table_refs"] and any(ref in table_refs_in_text(text_norm) for ref in profile["table_refs"]):
-            bonus += 0.08
-            reasons.append("table_ref_match")
+        if profile["table_refs"]:
+            candidate_refs = anchor_refs_for_candidate("table", text_norm, metadata)
+            if any(table_ref_matches(ref, profile["table_refs"]) for ref in candidate_refs):
+                table_bonus += 0.18
+                reasons.append("table_anchor_ref_match")
+            elif candidate_refs and chunk_type in {
+                "table",
+                "table_row_evidence",
+                "table_column_evidence",
+                "pdf_table_full_evidence",
+                "pdf_table_row_evidence",
+                "pdf_table_extreme_evidence",
+            }:
+                table_bonus -= 0.14
+                reasons.append("table_anchor_ref_mismatch")
+            if any(table_ref_matches(ref, profile["table_refs"]) for ref in table_refs_in_text(text_norm)):
+                table_bonus += 0.08
+                reasons.append("table_ref_match")
         if looks_like_tabular_text(text):
-            bonus += 0.04
+            table_bonus += 0.04
             reasons.append("tabular_text")
         if has_query_terms_in_table_row(text, profile["key_terms"]):
-            bonus += 0.08
+            table_bonus += 0.08
             reasons.append("table_row_term_match")
+
+    if profile["buffer_recipe_question"] and chunk_type in {
+        "table",
+        "table_row_evidence",
+        "pdf_table_full_evidence",
+        "pdf_table_row_evidence",
+    }:
+        text_buffer_refs = buffer_refs_in_text(text_norm)
+        same_buffer_ref = bool(profile["buffer_refs"].intersection(text_buffer_refs))
+        has_composition_units = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:mm|%)\b|\bph\s*\d", text_norm, flags=re.I))
+        if same_buffer_ref or has_composition_units:
+            table_bonus += 0.11
+            reasons.append("buffer_recipe_table_evidence")
+        if same_buffer_ref and has_composition_units:
+            table_bonus += 0.04
+            reasons.append("buffer_recipe_composition_units")
+
+    if profile["unit_definition_question"]:
+        query_tokens = set(tokenize(query))
+        text_tokens = set(tokenize(text))
+        entity_terms = {"mobility", "mobilities", "迁移率"}.intersection(query_tokens)
+        has_entity_term = bool(entity_terms.intersection(text_tokens)) or (
+            "mobility" in query_tokens and "mobilities" in text_tokens
+        )
+        has_unit_expression = bool(
+            re.search(
+                r"\b(?:tu|tiselius)\b|10\s*(?:\^|[-−]\s*)\d+|"
+                r"\bm\s*\^?\s*2\s*v\s*\^?\s*[-−]?\s*1\s*s\s*\^?\s*[-−]?\s*1\b",
+                text_norm,
+                flags=re.I,
+            )
+        )
+        if has_entity_term and has_unit_expression:
+            general_bonus += 0.06
+            reasons.append("unit_definition_preference")
+
+    if re.search(
+        r"\b(?:methods?\s+chapter|chapter|unit|protocol|procedure)\b|章节|方法章节|规程",
+        profile["raw"],
+        flags=re.I,
+    ):
+        title_section = normalize_retrieval_text(
+            " ".join(str(metadata.get(field, "")) for field in ("title", "section"))
+        )
+        has_document_type_signal = bool(
+            re.search(
+                r"\b(?:chapter|unit|protocol|procedure|methods?\s+chapter|current\s+protocols?)\b",
+                f"{title_section} {text_norm}",
+                flags=re.I,
+            )
+        )
+        if has_document_type_signal:
+            general_bonus += 0.07
+            reasons.append("document_type_alignment")
+
+    if re.search(
+        r"\b(?:purposes?|used\s+for|used\s+to|what\s+(?:is|are).+used\s+for|determine|verify|purify)\b|"
+        r"用途|目的|用于|用来",
+        profile["raw"],
+        flags=re.I,
+    ):
+        purpose_terms = {
+            "determine",
+            "verify",
+            "purify",
+            "assess",
+            "identify",
+            "separate",
+            "separation",
+            "calculate",
+            "calculation",
+        }
+        purpose_hits = purpose_terms.intersection(set(tokenize(text_norm)))
+        has_used_to_phrase = bool(re.search(r"\b(?:procedure|technique|method|protocol)\s+is\s+used\s+to\b", text_norm))
+        if has_used_to_phrase and len(purpose_hits) >= 2:
+            general_bonus += min(0.11, 0.05 + 0.02 * len(purpose_hits))
+            reasons.append("purpose_answer_alignment")
+
+    if re.search(r"\b(?:explanation|explain|why|reason|caused?|because|due to|proposed)\b", profile["raw"], flags=re.I):
+        has_causal_text = bool(
+            re.search(
+                r"\b(?:caused?|because|due to|indicate|indicates|attributed|explained|saturation|adsorption|therefore)\b",
+                text_norm,
+                flags=re.I,
+            )
+        )
+        if has_causal_text and chunk_type in {"results", "body", "methods"}:
+            general_bonus += 0.06
+            reasons.append("causal_explanation_preference")
 
     shared_numbers = profile["numbers"].intersection(extract_numbers(text_norm))
     if shared_numbers:
         number_bonus = min(0.06, 0.015 * len(shared_numbers))
-        bonus += number_bonus
+        general_bonus += number_bonus
         reasons.append("number_match")
 
     shared_key_terms = profile["key_terms"].intersection(set(tokenize(text)))
     if shared_key_terms:
         term_bonus = min(0.05, 0.01 * len(shared_key_terms))
-        bonus += term_bonus
+        general_bonus += term_bonus
         reasons.append("key_term_match")
 
+    entity_bonus, entity_reasons = entity_alignment_score(query, text, metadata)
+    if entity_bonus or entity_reasons:
+        general_bonus += entity_bonus
+        reasons.extend(entity_reasons)
+
     if profile["method_question"] and chunk_type in {"methods", "method_evidence", "body", "results"}:
-        bonus += 0.025
+        method_bonus_total += 0.025
         reasons.append("method_context")
     if profile["method_question"] and chunk_type == "method_evidence":
-        bonus += 0.015
+        method_bonus_total += 0.015
         if not profile["numbers"].intersection(extract_numbers(text_norm)):
-            bonus -= 0.015
+            method_bonus_total -= 0.015
         reasons.append("method_evidence")
     if profile["method_question"]:
-        method_bonus, method_reasons = method_parameter_match_score(query, text, metadata)
-        if method_bonus:
-            bonus += method_bonus
+        method_parameter_bonus, method_reasons = method_parameter_match_score(query, text, metadata)
+        if method_parameter_bonus:
+            method_bonus_total += method_parameter_bonus
             reasons.extend(method_reasons)
 
     if chunk_type in {"front_matter", "abbreviations"} and not profile["metadata_question"]:
-        bonus -= 0.08
+        general_bonus -= 0.08
         reasons.append("low_value_type_penalty")
 
+    layer_bonus, layer_reasons = evidence_layer_match_score(profile, metadata)
+    if layer_bonus:
+        general_bonus += layer_bonus
+        reasons.extend(layer_reasons)
+
+    tag_bonus, tag_reasons = tag_match_score(profile, metadata)
+    if tag_bonus:
+        general_bonus += tag_bonus
+        reasons.extend(tag_reasons)
+
+    bonus = (
+        general_bonus
+        + min(MAX_FIGURE_BONUS, figure_bonus)
+        + min(MAX_METHOD_BONUS, method_bonus_total)
+        + table_bonus
+    )
     # Keep the semantic/lexical score dominant; rerank only breaks close calls.
     reranked = base_score + bonus + 0.03 * keyword_score + 0.01 * vector_score
     return reranked, reasons
@@ -437,12 +646,194 @@ def canonical_chunk_key(chunk_id: str, metadata: dict) -> str:
     return str(metadata.get("derived_from_chunk_id") or chunk_id)
 
 
+def evidence_layer_match_score(profile: dict, metadata: dict) -> tuple[float, list[str]]:
+    query_layers = profile.get("query_layers") or {}
+    evidence_scores = metadata.get("evidence_layer_scores") or {}
+    evidence_layers = set(metadata.get("evidence_layers") or [])
+    if not query_layers or not (evidence_scores or evidence_layers):
+        return 0.0, []
+
+    weights = {
+        "fix": 0.035,
+        "symptom": 0.025,
+        "cause": 0.025,
+        "parameter": 0.0,
+    }
+    bonus = 0.0
+    reasons: list[str] = []
+    for layer, weight in weights.items():
+        if weight <= 0:
+            continue
+        query_score = float(query_layers.get(layer) or 0.0)
+        if query_score <= 0:
+            continue
+        evidence_score = float(evidence_scores.get(layer) or (0.5 if layer in evidence_layers else 0.0))
+        if evidence_score <= 0:
+            continue
+        bonus += weight * min(1.0, query_score) * min(1.0, evidence_score)
+        reasons.append(f"layer_{layer}_match")
+    return bonus, reasons
+
+
+def tag_match_score(profile: dict, metadata: dict) -> tuple[float, list[str]]:
+    query_topics = set(profile.get("query_topic_tags") or [])
+    query_intents = set(profile.get("query_intent_tags") or [])
+    if not query_topics and not query_intents:
+        return 0.0, []
+
+    chunk_topics = set(metadata.get("topic_tags") or [])
+    document_topics = set(metadata.get("document_topic_tags") or [])
+    chunk_intents = set(metadata.get("intent_tags") or [])
+    document_intents = set(metadata.get("document_intent_tags") or [])
+
+    bonus = 0.0
+    reasons: list[str] = []
+    for tag in sorted(query_topics & chunk_topics):
+        bonus += 0.045
+        reasons.append(f"topic_{tag}_match")
+    for tag in sorted((query_topics - chunk_topics) & document_topics):
+        bonus += 0.025
+        reasons.append(f"document_topic_{tag}_match")
+    for tag in sorted(query_intents & chunk_intents):
+        bonus += 0.035
+        reasons.append(f"intent_{tag}_match")
+    for tag in sorted((query_intents - chunk_intents) & document_intents):
+        bonus += 0.015
+        reasons.append(f"document_intent_{tag}_match")
+    return min(0.12, bonus), reasons
+
+
+def classify_query_tags(text: str, patterns: dict[str, list[str]]) -> list[str]:
+    normalized = normalize_retrieval_text(text)
+    tags = []
+    for tag, tag_patterns in patterns.items():
+        if any(re.search(pattern, normalized, flags=re.I) for pattern in tag_patterns):
+            tags.append(tag)
+    return tags
+
+
+def classify_query_layers(
+    text: str,
+    method_question: bool,
+    buffer_recipe_question: bool,
+    table_question: bool,
+) -> dict[str, float]:
+    normalized = normalize_retrieval_text(text)
+    scores = {
+        "symptom": 0.0,
+        "cause": 0.0,
+        "fix": 0.0,
+        "parameter": 0.0,
+    }
+    patterns = {
+        "symptom": [
+            r"\bsmears?\b",
+            r"\bsmearing\b",
+            r"\bdiffuse\s+bands?\b",
+            r"\bweak\s+bands?\b",
+            r"\bno\s+bands?\b",
+            r"\bsmiling\b",
+            r"\bstreaking\b",
+            r"\bdistorted\s+bands?\b",
+            r"\bpoor\s+resolution\b",
+            r"\bhigh\s+background\b",
+            r"\bmigration\s+shift\b",
+            r"\btailing\b",
+            r"\u6761\u5e26",
+            r"\u62d6\u5c3e",
+            r"\u5f25\u6563",
+            r"\u65e0\u6761\u5e26",
+            r"\u5f31\u5e26",
+            r"\u80cc\u666f\u9ad8",
+        ],
+        "cause": [
+            r"\bwhy\b",
+            r"\breason\b",
+            r"\bmechanism\b",
+            r"\bcause[sd]?\b",
+            r"\bbecause\b",
+            r"\bdue\s+to\b",
+            r"\bresult(?:s|ed)?\s+from\b",
+            r"\u4e3a\u4ec0\u4e48",
+            r"\u539f\u56e0",
+            r"\u673a\u5236",
+            r"\u5bfc\u81f4",
+            r"\u7531\u4e8e",
+        ],
+        "fix": [
+            r"\btroubleshoot(?:ing)?\b",
+            r"\bfix\b",
+            r"\bsolve\b",
+            r"\bsolution\b",
+            r"\boptimi[sz]e\b",
+            r"\badjust\b",
+            r"\breduce\b",
+            r"\blower\b",
+            r"\bchange\b",
+            r"\bdesalt\b",
+            r"\u600e\u4e48\u529e",
+            r"\u5982\u4f55\u89e3\u51b3",
+            r"\u89e3\u51b3",
+            r"\u6392\u67e5",
+            r"\u5904\u7406",
+            r"\u4f18\u5316",
+            r"\u8c03\u6574",
+        ],
+        "parameter": [
+            r"\bcondition\b",
+            r"\bparameter\b",
+            r"\bprotocol\b",
+            r"\bvoltage\b",
+            r"\bcurrent\b",
+            r"\bbuffer\b",
+            r"\bph\b",
+            r"\bgel\b",
+            r"\bconcentration\b",
+            r"\btemperature\b",
+            r"\u6761\u4ef6",
+            r"\u53c2\u6570",
+            r"\u914d\u65b9",
+            r"\u7535\u538b",
+            r"\u7535\u6d41",
+            r"\u7f13\u51b2",
+            r"\u6d53\u5ea6",
+            r"\u6e29\u5ea6",
+        ],
+    }
+    for layer, layer_patterns in patterns.items():
+        for pattern in layer_patterns:
+            if re.search(pattern, normalized, flags=re.I):
+                scores[layer] += 0.35
+
+    if method_question or buffer_recipe_question or table_question:
+        scores["parameter"] += 0.5
+
+    return {layer: min(1.0, round(score, 3)) for layer, score in scores.items()}
+
+
 def query_profile(query: str) -> dict:
     text = normalize_retrieval_text(query)
     tokens = set(tokenize(query))
     figure_refs = figure_refs_in_text(text)
     table_refs = table_refs_in_text(text)
-    figure_question = bool(figure_refs or re.search(r"\b(fig|figure)\b|图\s*\d*", text))
+    buffer_refs = buffer_refs_in_text(text)
+    buffer_recipe_question = bool(
+        buffer_refs
+        or re.search(
+            r"\b(?:ingredients?|recipe|composition|component|components)\b|"
+            r"\u914d\u65b9|\u6210\u5206",
+            text,
+            flags=re.I,
+        )
+        or (
+            re.search(r"\b(?:buffer|ph)\b|\u7f13\u51b2", text, flags=re.I)
+            and re.search(r"\b(?:mm|%|concentration|contains?|consist|consists)\b|\u542b|\u6d53\u5ea6", text, flags=re.I)
+        )
+    )
+    unit_definition_question = bool(
+        re.search(r"\b(?:unit|units|mobility|mobilities)\b|\u5355\u4f4d|\u8fc1\u79fb\u7387", text, flags=re.I)
+    )
+    figure_question = bool(figure_refs or re.search(r"\b(fig|figure)\b|\blane\s*\d*\b|图\s*\d*|泳道", text))
     table_question = bool(table_refs or re.search(r"\btable\b|表格|表\s*\d+", text))
     method_question = bool(
         re.search(r"condition|method|protocol|voltage|buffer|gel|concentration|electrophoresis|条件|方法|电压|缓冲|凝胶|浓度", text)
@@ -467,6 +858,14 @@ def query_profile(query: str) -> dict:
         )
     )
     metadata_question = bool(re.search(r"title|author|journal|doi|abbreviation|标题|作者|期刊|缩写", text))
+    query_layers = classify_query_layers(
+        text,
+        method_question=method_question,
+        buffer_recipe_question=buffer_recipe_question,
+        table_question=table_question,
+    )
+    query_topic_tags = classify_query_tags(text, QUERY_TOPIC_PATTERNS)
+    query_intent_tags = classify_query_tags(text, QUERY_INTENT_PATTERNS)
     key_terms = {
         token
         for token in tokens
@@ -489,12 +888,18 @@ def query_profile(query: str) -> dict:
         "figure_explanation_question": figure_explanation_question,
         "figure_detail_question": figure_detail_question,
         "table_question": table_question,
+        "buffer_recipe_question": buffer_recipe_question,
+        "unit_definition_question": unit_definition_question,
+        "buffer_refs": buffer_refs,
         "method_question": method_question,
         "metadata_question": metadata_question,
+        "query_topic_tags": query_topic_tags,
+        "query_intent_tags": query_intent_tags,
         "figure_refs": figure_refs,
         "table_refs": table_refs,
         "numbers": extract_numbers(text),
         "key_terms": key_terms,
+        "query_layers": query_layers,
     }
 
 
@@ -617,6 +1022,13 @@ def figure_refs_in_text(text: str) -> set[str]:
     return refs
 
 
+def buffer_refs_in_text(text: str) -> set[str]:
+    refs = set()
+    for match in re.finditer(r"\bbuffers?\s*#?\s*(\d+[a-z]?)\b", text, flags=re.I):
+        refs.add(match.group(1).lower())
+    return refs
+
+
 def figure_ref_matches(candidate: str, refs: set[str]) -> bool:
     candidate = str(candidate or "").lower()
     if not candidate:
@@ -639,6 +1051,84 @@ def table_refs_in_text(text: str) -> set[str]:
     for match in re.finditer(r"表\s*(\d+[a-z]?)", text, flags=re.I):
         refs.add(match.group(1).lower())
     return refs
+
+
+def anchor_refs_for_candidate(kind: str, text: str, metadata: dict) -> set[str]:
+    refs: set[str] = set()
+    kind = str(kind or "").lower()
+    metadata = metadata or {}
+    if kind == "figure":
+        refs.update(figure_refs_in_text(str(text or "")))
+        for field in ("figure_ref", "figure_number", "figure_id"):
+            refs.update(anchor_ref_values(metadata.get(field)))
+        refs.update(identifier_anchor_refs("figure", str(metadata.get("chunk_id") or "")))
+        refs.update(identifier_anchor_refs("figure", str(metadata.get("derived_from_chunk_id") or "")))
+    elif kind == "table":
+        refs.update(table_refs_in_text(str(text or "")))
+        for field in ("table_ref", "table_number", "table_id"):
+            refs.update(anchor_ref_values(metadata.get(field)))
+        refs.update(identifier_anchor_refs("table", str(metadata.get("chunk_id") or "")))
+        refs.update(identifier_anchor_refs("table", str(metadata.get("derived_from_chunk_id") or "")))
+    return {normalize_anchor_ref(ref) for ref in refs if normalize_anchor_ref(ref)}
+
+
+def anchor_ref_values(value) -> set[str]:
+    if value is None:
+        return set()
+    if isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = [value]
+    refs: set[str] = set()
+    for item in values:
+        text = str(item or "").lower()
+        refs.update(re.findall(r"\d+[a-z]?", text, flags=re.I))
+    return refs
+
+
+def identifier_anchor_refs(kind: str, identifier: str) -> set[str]:
+    text = str(identifier or "").lower()
+    if not text:
+        return set()
+    if kind == "table":
+        patterns = [
+            r"(?:^|[:/_-])pdf-table[:/_-](\d+[a-z]?)",
+            r"(?:^|[:/_-])table[:/_-](\d+[a-z]?)",
+            r"(?:^|[:/_-])table-row[:/_-](\d+[a-z]?)",
+        ]
+    else:
+        patterns = [
+            r"(?:^|[:/_-])figure-bundle[:/_-](\d+[a-z]?)",
+            r"(?:^|[:/_-])figure[:/_-](\d+[a-z]?)",
+            r"(?:^|[:/_-])fig[:/_-](\d+[a-z]?)",
+        ]
+    refs = set()
+    for pattern in patterns:
+        refs.update(match.group(1).lower() for match in re.finditer(pattern, text, flags=re.I))
+    return refs
+
+
+def normalize_anchor_ref(value: str) -> str:
+    text = str(value or "").strip().lower()
+    match = re.match(r"0*(\d+)([a-z]?)$", text)
+    if not match:
+        return text
+    return f"{int(match.group(1))}{match.group(2)}"
+
+
+def table_ref_matches(candidate: str, refs: set[str]) -> bool:
+    candidate = normalize_anchor_ref(candidate)
+    if not candidate:
+        return False
+    candidate_base = re.match(r"\d+", candidate)
+    for ref in refs:
+        ref = normalize_anchor_ref(ref)
+        if candidate == ref:
+            return True
+        ref_base = re.match(r"\d+", ref)
+        if candidate_base and ref_base and candidate_base.group(0) == ref_base.group(0):
+            return True
+    return False
 
 
 def extract_numbers(text: str) -> set[str]:
@@ -681,6 +1171,220 @@ def is_visual_only_chunk(text: str, metadata: dict) -> bool:
     return len(meaningful) < 80
 
 
+PARAMETER_UNIT_RE = re.compile(
+    r"(?<![a-z0-9])\d+(?:\.\d+)?\s*(?:"
+    r"ma\s*/\s*cm\s*(?:2|\^2)?|v\s*/\s*cm|"
+    r"degc|掳c|°c|"
+    r"%|mm|cm|nm|kv|ma|v|kpa|min|sec|s|h|"
+    r"mm|m|nm|渭m|碌m|µm|μm|"
+    r"mmol|mol|mm|mM|M|nm|nM|"
+    r"ug|渭g|碌g|µg|μg|mg|ml"
+    r")(?=$|[^a-z0-9])",
+    flags=re.I,
+)
+
+
+PARAMETER_CATEGORY_PATTERNS = {
+    "dimension": r"\b(?:spacer|spacers|distance|thickness|thick|length|diameter|id|od|capillary|window|cm|mm|渭m|碌m|µm|μm)\b",
+    "electrical": r"\b(?:voltage|volt|field|current|density|v/cm|ma/cm|kv|ma\b|\bv\b|electrode|electrodes)\b",
+    "time": r"\b(?:time|duration|prerun|pre-run|minutes?|mins?|seconds?|hours?|\bmin\b|\bs\b|\bh\b)\b",
+    "temperature": r"\b(?:temperature|temp|掳c|°c|degc|celsius)\b",
+    "buffer": r"\b(?:buffer|tbe|tae|tris|glycine|acetate|mes|his|ph)\b",
+    "concentration": r"\b(?:concentration|percent|%|mmol|mM|mol|nM|agarose|polyacrylamide|gel)\b",
+    "injection": r"\b(?:injection|inject|pressure|hydrodynamic|sample|loaded|load)\b",
+    "detection": r"\b(?:detection|detector|laser|wavelength|uv|lif|nm)\b",
+}
+
+
+def normalize_parameter_unit(value: str) -> str:
+    normalized = str(value or "").lower()
+    normalized = normalized.replace("µ", "u").replace("μ", "u").replace("渭", "u").replace("碌", "u")
+    normalized = normalized.replace("掳", "°")
+    normalized = re.sub(r"\s+", "", normalized)
+    normalized = normalized.replace("sec", "s")
+    normalized = normalized.replace("mins", "min").replace("minutes", "min")
+    normalized = normalized.replace("°c", "c").replace("degc", "c")
+    normalized = re.sub(r"cm(?:\^?2)$", "cm2", normalized)
+    return normalized
+
+
+def parameter_unit_expressions(text: str) -> set[str]:
+    normalized = normalize_retrieval_text(text)
+    return {normalize_parameter_unit(match.group(0)) for match in PARAMETER_UNIT_RE.finditer(normalized)}
+
+
+def parameter_categories(text: str) -> set[str]:
+    normalized = normalize_retrieval_text(text)
+    return {
+        category
+        for category, pattern in PARAMETER_CATEGORY_PATTERNS.items()
+        if re.search(pattern, normalized, flags=re.I)
+    }
+
+
+ENTITY_STOP_TERMS = {
+    "according",
+    "and",
+    "answer",
+    "assigned",
+    "buffer",
+    "capillary",
+    "condition",
+    "conditions",
+    "density",
+    "detection",
+    "detector",
+    "distance",
+    "duration",
+    "dna-fragment",
+    "electrical",
+    "electric",
+    "electrode",
+    "electrodes",
+    "electrophoresis",
+    "for",
+    "field",
+    "figure",
+    "fragment",
+    "fragments",
+    "fresh",
+    "gel",
+    "injection",
+    "laser",
+    "method",
+    "methods",
+    "paper",
+    "protocol",
+    "question",
+    "range",
+    "result",
+    "setup",
+    "size",
+    "study",
+    "table",
+    "temperature",
+    "thickness",
+    "time",
+    "used",
+    "voltage",
+    "volume",
+    "wavelength",
+    "were",
+    "the",
+    "what",
+    "which",
+    "with",
+    "dna",
+}
+
+
+CONFLICTING_ENTITY_GROUPS = [
+    {"fluorescein", "eosin", "hpts"},
+    {"afm", "pfge", "cze", "ce-lif", "sds-page", "page"},
+    {"polyelectrolyte", "microparticle"},
+]
+
+
+CANONICAL_ENTITY_PATTERNS = {
+    "polyelectrolyte": re.compile(
+        r"\bpolyelectrolytes?\b|\bpoly\s*\(\s*styrenesul(?:ph|f)onates?\s*\)",
+        flags=re.I,
+    ),
+    "microparticle": re.compile(
+        r"\bmicroparticles?\b|\bmicrospheres?\b|\blatex(?:\s+(?:micro)?particles?|\s+microspheres?)?\b|"
+        r"\bsub[-\s]*(?:micro(?:meter)?|u?m|µm|μm)(?:[-\s]*sized)?\s+particles?\b",
+        flags=re.I,
+    ),
+}
+
+
+def canonical_entity_hits(text: str) -> set[str]:
+    normalized = normalize_retrieval_text(text)
+    return {
+        canonical
+        for canonical, pattern in CANONICAL_ENTITY_PATTERNS.items()
+        if pattern.search(normalized)
+    }
+
+
+def query_anchor_entities(query: str) -> set[str]:
+    text = normalize_retrieval_text(query)
+    entities = {
+        token
+        for token in tokenize(text)
+        if len(token) >= 3 and token not in ENTITY_STOP_TERMS and not token.isdigit()
+    }
+    entities.update(canonical_entity_hits(text))
+    for match in re.finditer(
+        r"\b(?:ce-lif|sds-page|microfabricated|fluorescein|eosin|afm|pfge|cze|pgm1|factor\s+b|methods?\s+chapter)\b",
+        text,
+        flags=re.I,
+    ):
+        entities.add(re.sub(r"\s+", " ", match.group(0).lower()).strip())
+    return entities
+
+
+def entity_alignment_score(query: str, text: str, metadata: dict) -> tuple[float, list[str]]:
+    entities = query_anchor_entities(query)
+    if not entities:
+        return 0.0, []
+
+    title_section = normalize_retrieval_text(
+        " ".join(str(metadata.get(field, "")) for field in ("title", "section"))
+    )
+    combined = normalize_retrieval_text(f"{title_section} {text}")
+    combined_tokens = set(tokenize(combined))
+    title_canonical_hits = canonical_entity_hits(title_section)
+    combined_canonical_hits = canonical_entity_hits(combined)
+    reasons: list[str] = []
+    bonus = 0.0
+
+    normalized_entities = {entity.replace(" ", "-") for entity in entities} | entities
+    normalized_entities.update(canonical_entity_hits(" ".join(normalized_entities)))
+    title_hits = {
+        entity
+        for entity in normalized_entities
+        if entity in title_section or entity.replace("-", " ") in title_section
+    }
+    title_hits.update(normalized_entities.intersection(title_canonical_hits))
+    text_hits = {
+        entity
+        for entity in normalized_entities
+        if entity in combined_tokens or entity in combined or entity.replace("-", " ") in combined
+    }
+    text_hits.update(normalized_entities.intersection(combined_canonical_hits))
+
+    if title_hits:
+        bonus += min(0.10, 0.045 + 0.02 * len(title_hits))
+        reasons.append("entity_title_alignment")
+    if len(text_hits) >= 2:
+        bonus += min(0.05, 0.015 * len(text_hits))
+        reasons.append("entity_text_alignment")
+
+    for group in CONFLICTING_ENTITY_GROUPS:
+        query_hits = group.intersection(normalized_entities)
+        if not query_hits:
+            continue
+        other_hits = (group - query_hits).intersection(combined_canonical_hits)
+        other_hits.update(
+            entity
+            for entity in group - query_hits
+            if re.search(rf"\b{re.escape(entity)}\b", combined, flags=re.I)
+        )
+        missing_query_hits = query_hits - combined_canonical_hits
+        missing_query_hits = {
+            entity
+            for entity in missing_query_hits
+            if not re.search(rf"\b{re.escape(entity)}\b", combined, flags=re.I)
+        }
+        if other_hits and missing_query_hits:
+            bonus -= 0.12
+            reasons.append("entity_mismatch_penalty")
+            break
+
+    return bonus, reasons
+
+
 def method_parameter_match_score(query: str, text: str, metadata: dict) -> tuple[float, list[str]]:
     profile = query_profile(query)
     if not profile["method_question"]:
@@ -693,12 +1397,34 @@ def method_parameter_match_score(query: str, text: str, metadata: dict) -> tuple
 
     reasons: list[str] = []
     bonus = 0.0
-    text_numbers = extract_numbers(text_norm)
     query_terms = profile["key_terms"]
     text_tokens = set(tokenize(text))
     role_terms = {"stacking", "resolving", "separating", "gel", "slab", "height", "thick", "thickness"}
+    explicit_role_terms = {
+        "stacking",
+        "slab",
+        "height",
+        "thick",
+        "thickness",
+        "concentration",
+    }
     role_overlap = role_terms.intersection(text_tokens)
-    role_context = bool(role_terms.intersection(query_terms)) and len(role_overlap) >= 3
+    role_context = bool(explicit_role_terms.intersection(query_terms)) and len(role_overlap) >= 3
+
+    query_units = parameter_unit_expressions(profile["raw"])
+    text_units = parameter_unit_expressions(text_norm)
+    shared_query_units = query_units.intersection(text_units)
+    if len(query_units) >= 2 and len(shared_query_units) >= 2:
+        coverage = len(shared_query_units) / len(query_units)
+        bonus += min(0.09, 0.02 * len(shared_query_units) + (0.02 if coverage >= 0.75 else 0.0))
+        reasons.append("method_parameter_query_unit_coverage")
+
+    query_categories = parameter_categories(profile["raw"])
+    text_categories = parameter_categories(text_norm)
+    shared_categories = query_categories.intersection(text_categories)
+    if len(query_categories) >= 2 and len(shared_categories) >= 2:
+        bonus += min(0.07, 0.015 * len(shared_categories))
+        reasons.append("method_parameter_category_coverage")
 
     unit_hits = re.findall(
         r"\b\d+(?:\.\d+)?\s*(?:%|mm|cm|v|kv|ma|a|min|s|h|m|ph|ug|μg|µg|mg|ml)\b",
@@ -714,26 +1440,39 @@ def method_parameter_match_score(query: str, text: str, metadata: dict) -> tuple
         bonus += 0.08
         reasons.append("method_parameter_roles")
 
-    if role_context and (
-        re.search(r"\b1\s*mm\b", text_norm)
-        and re.search(r"\b2\.5\s*cm\b", text_norm)
-        and re.search(r"\b5\.5\s*cm\b", text_norm)
-    ):
+    dimension_hits = re.findall(r"\b\d+(?:\.\d+)?\s*(?:mm|cm)\b", text_norm, flags=re.I)
+    if role_context and len({hit.replace(" ", "").lower() for hit in dimension_hits}) >= 2:
         bonus += 0.08
         reasons.append("method_parameter_dimension_set")
 
-    if role_context and re.search(r"\b4\s*%\b", text_norm) and re.search(r"\b10\s*%\b", text_norm):
+    percent_hits = re.findall(r"\b\d+(?:\.\d+)?\s*%", text_norm, flags=re.I)
+    if role_context and len({hit.replace(" ", "").lower() for hit in percent_hits}) >= 2:
         bonus += 0.06
         reasons.append("method_parameter_gel_percent_set")
 
-    has_tris_pair = {"tris-acetate", "tris-glycine"}.issubset(query_terms) or (
-        "tris-acetate" in text_norm and "tris-glycine" in text_norm
+    has_complete_gel_geometry = (
+        role_context
+        and {"stacking", "resolving"}.issubset(text_tokens)
+        and bool(re.search(r"\b(?:slab|thick|thickness)\b", text_norm, flags=re.I))
+        and len({hit.replace(" ", "").lower() for hit in dimension_hits}) >= 2
+        and len({hit.replace(" ", "").lower() for hit in percent_hits}) >= 2
     )
-    if has_tris_pair and {"7.0", "8.8"}.issubset(text_numbers):
+    if has_complete_gel_geometry:
+        bonus += 0.10
+        reasons.append("method_parameter_complete_gel_geometry")
+
+    query_has_tris_pair = {"tris-acetate", "tris-glycine"}.issubset(query_terms)
+    query_requests_ph_pair = bool(
+        re.search(r"\bph\b|pH|缓冲|buffer", profile["raw"], flags=re.I)
+        and re.search(r"compare|comparison|compared|different|versus|vs\.?|相比|不同|比较", profile["raw"], flags=re.I)
+    )
+    ph_value_hits = re.findall(r"\bph\s*\d+(?:\.\d+)?", text_norm, flags=re.I)
+    has_ph_pair = len({hit.replace(" ", "").lower() for hit in ph_value_hits}) >= 2
+    if (query_has_tris_pair or query_requests_ph_pair) and has_ph_pair:
         bonus += 0.12
         reasons.append("method_parameter_ph_pair")
 
-    if {"7.0", "8.8"}.intersection(text_numbers) and re.search(
+    if (query_has_tris_pair or query_requests_ph_pair) and has_ph_pair and re.search(
         r"less\s+gel-induced|protein modifications|modifications",
         text_norm,
         flags=re.I,

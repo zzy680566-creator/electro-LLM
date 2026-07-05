@@ -282,7 +282,7 @@ def dedupe_records(records: Iterable[LiteratureRecord]) -> list[LiteratureRecord
     seen = set()
     unique = []
     for record in records:
-        key = record.doi.lower() if record.doi else normalize_key(record.title)
+        key = normalize_doi(record.doi) if record.doi else normalize_key(record.title)
         if not key or key in seen:
             continue
         seen.add(key)
@@ -417,6 +417,15 @@ def extract_keywords(query: str, title: str, abstract: str) -> list[str]:
 
 def normalize_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def normalize_doi(value: object) -> str:
+    text = clean_text(str(value or ""))
+    text = re.sub(r"^https?://(dx\.)?doi\.org/", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"^doi:\s*", "", text, flags=re.IGNORECASE)
+    text = text.strip().strip(".")
+    match = re.search(r"10\.\d{4,9}/\S+", text, flags=re.IGNORECASE)
+    return match.group(0).rstrip(".,;)]}").lower() if match else ""
 
 
 def slugify(value: str) -> str:
