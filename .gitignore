@@ -9,6 +9,7 @@ data/assets/
 data/browser_profiles/
 data/manuals/
 data/model_cache/
+data/migration/
 .codex_deps/
 handoff_literature_download_clean.zip
 QA.txt
