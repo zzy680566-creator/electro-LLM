@@ -628,6 +628,11 @@ def second_stage_rerank_score(
         general_bonus += tag_bonus
         reasons.extend(tag_reasons)
 
+    manual_bonus, manual_reasons = manual_source_match_score(profile, text, metadata)
+    if manual_bonus:
+        general_bonus += manual_bonus
+        reasons.extend(manual_reasons)
+
     bonus = (
         general_bonus
         + min(MAX_FIGURE_BONUS, figure_bonus)
@@ -644,6 +649,63 @@ def canonical_chunk_key(chunk_id: str, metadata: dict) -> str:
         label = str(metadata.get("table_column_label") or "").strip()
         return f"{metadata.get('derived_from_chunk_id') or chunk_id}:column:{label}"
     return str(metadata.get("derived_from_chunk_id") or chunk_id)
+
+
+def manual_source_match_score(profile: dict, text: str, metadata: dict) -> tuple[float, list[str]]:
+    """Boost vendor FAQ/troubleshooting evidence only for explicit troubleshooting questions."""
+    intent = manual_query_intent(profile)
+    if not intent:
+        return 0.0, []
+
+    text_norm = normalize_retrieval_text(text)
+    title_section = normalize_retrieval_text(
+        " ".join(str(metadata.get(field, "")) for field in ("title", "section", "chunk_id", "record_id"))
+    )
+    combined = f"{title_section} {text_norm}"
+    chunk_type = str(metadata.get("chunk_type", ""))
+    record_source = str(metadata.get("record_source", "")).lower()
+    source_type = str(metadata.get("source_type", "")).lower()
+    url = str(metadata.get("url") or metadata.get("original_url") or "").lower()
+    chunk_id = str(metadata.get("chunk_id", "")).lower()
+
+    is_vendor_manual = bool(
+        record_source.startswith("vendor_")
+        or source_type.startswith("vendor_")
+        or chunk_id.startswith("thermofisher_")
+        or "thermofisher.com/tfs-assets" in url
+        or "thermo fisher" in title_section
+    )
+    if not is_vendor_manual:
+        return 0.0, []
+
+    query_terms = set(profile.get("key_terms") or [])
+    text_tokens = set(tokenize(combined))
+    shared_terms = query_terms.intersection(text_tokens)
+    reasons = [f"manual_{intent}_intent", "manual_vendor_source"]
+    bonus = 0.045
+
+    if intent == "troubleshooting_or_material":
+        if chunk_type in {"table", "table_row_evidence", "body", "troubleshooting"}:
+            bonus += 0.045
+            reasons.append("manual_troubleshooting_evidence")
+        if len(shared_terms) >= 2:
+            bonus += min(0.04, 0.01 * len(shared_terms))
+            reasons.append("manual_troubleshooting_entity_match")
+
+    return min(0.18, bonus), reasons
+
+
+def manual_query_intent(profile: dict) -> str:
+    text = str(profile.get("raw") or "")
+    if re.search(
+        r"\b(?:smiling bands?|western transfer|protein blotting|western blotting|western blot|"
+        r"poor western blot signal|high western blot background|ecl detection|blocking reagent|transfer buffer|"
+        r"wavy dye fronts?|no current)\b",
+        text,
+        flags=re.I,
+    ):
+        return "troubleshooting_or_material"
+    return ""
 
 
 def evidence_layer_match_score(profile: dict, metadata: dict) -> tuple[float, list[str]]:
@@ -1295,6 +1357,8 @@ CANONICAL_ENTITY_PATTERNS = {
         r"\bsub[-\s]*(?:micro(?:meter)?|u?m|µm|μm)(?:[-\s]*sized)?\s+particles?\b",
         flags=re.I,
     ),
+    "tris-acetate": re.compile(r"\btris[-\s]?acetate\b", flags=re.I),
+    "tris-glycine": re.compile(r"\btris[-\s]?glycine\b", flags=re.I),
 }
 
 
@@ -1316,7 +1380,8 @@ def query_anchor_entities(query: str) -> set[str]:
     }
     entities.update(canonical_entity_hits(text))
     for match in re.finditer(
-        r"\b(?:ce-lif|sds-page|microfabricated|fluorescein|eosin|afm|pfge|cze|pgm1|factor\s+b|methods?\s+chapter)\b",
+        r"\b(?:ce-lif|sds-page|microfabricated|fluorescein|eosin|afm|pfge|cze|pgm1|factor\s+b|methods?\s+chapter|"
+        r"tris[-\s]?acetate|tris[-\s]?glycine)\b",
         text,
         flags=re.I,
     ):
@@ -1378,7 +1443,7 @@ def entity_alignment_score(query: str, text: str, metadata: dict) -> tuple[float
             if not re.search(rf"\b{re.escape(entity)}\b", combined, flags=re.I)
         }
         if other_hits and missing_query_hits:
-            bonus -= 0.12
+            bonus -= 0.20
             reasons.append("entity_mismatch_penalty")
             break
 

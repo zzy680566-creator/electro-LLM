@@ -21,6 +21,7 @@ from vector_store import (
     figure_refs_in_text,
     lexical_overlap,
     load_store_info,
+    manual_query_intent,
     query_profile,
     second_stage_rerank_score,
     table_ref_matches,
@@ -55,6 +56,9 @@ class EvalResult:
     token_top1_hit: bool
     token_top3_hit: bool
     token_top5_hit: bool
+    gold_evidence_top1_hit: bool
+    gold_evidence_top3_hit: bool
+    gold_evidence_top5_hit: bool
     context_bound: bool
     answerability_top5_hit: bool
     answerability_reason: str
@@ -145,6 +149,7 @@ def evaluate_one(
     quote = str(item.get("quote", "")).strip()
     query_vector = embedder.embed([question])[0]
     query_tokens = set(tokenize(question))
+    profile = query_profile(question)
     route = route_question(question) if scope_routing else open_route(question, "scope routing disabled")
 
     scored = []
@@ -156,7 +161,7 @@ def evaluate_one(
         scored.append((score, vector_score, keyword_score, row))
     scored.sort(key=lambda pair: pair[0], reverse=True)
     scoped_scored, route = apply_scope_route(scored, route, top_k, candidate_k, scope_doc_k)
-    candidates = scoped_scored[: max(top_k, candidate_k)]
+    candidates = scoped_scored[: candidate_window_size(top_k, candidate_k, profile)]
     reranked = []
     for score, vector_score, keyword_score, row in candidates:
         rerank_score, rerank_reasons = second_stage_rerank_score(
@@ -242,6 +247,9 @@ def evaluate_one(
         token_top1_hit=hit_at(token_hits, 1),
         token_top3_hit=hit_at(token_hits, 3),
         token_top5_hit=hit_at(token_hits, 5),
+        gold_evidence_top1_hit=gold_hit_at(top_details, 1),
+        gold_evidence_top3_hit=gold_hit_at(top_details, 3),
+        gold_evidence_top5_hit=gold_hit_at(top_details, 5),
         context_bound=context_bound,
         answerability_top5_hit=answer_hit,
         answerability_reason=answer_reason,
@@ -313,6 +321,13 @@ def parse_type_boosts(value: str) -> dict[str, float]:
         key, raw_score = item.split(":", 1)
         boosts[key.strip()] = float(raw_score.strip())
     return boosts
+
+
+def candidate_window_size(top_k: int, candidate_k: int, profile: dict) -> int:
+    base = max(top_k, candidate_k)
+    if manual_query_intent(profile):
+        return max(base, 180)
+    return base
 
 
 def open_route(question: str, reason: str) -> dict:
@@ -834,6 +849,10 @@ def gold_evidence_hit(gold_chunk_ids: list[str], top_detail: dict) -> bool:
     return bool(gold_keys & top_keys)
 
 
+def gold_hit_at(top_details: list[dict], limit: int) -> bool:
+    return any(bool(detail.get("gold_evidence_hit")) for detail in top_details[: min(limit, len(top_details))])
+
+
 def answerability_hit(expected_answer: str, top_details: list[dict], context_bound: bool) -> tuple[bool, str]:
     expected_tokens = normalized_evidence_tokens(expected_answer)
     if not expected_tokens:
@@ -1197,6 +1216,9 @@ def write_report(path: Path, results: list[EvalResult], args: argparse.Namespace
         ("Token Top1", "token_top1_hit"),
         ("Token Top3", "token_top3_hit"),
         ("Token Top5", "token_top5_hit"),
+        ("Gold Evidence Top1", "gold_evidence_top1_hit"),
+        ("Gold Evidence Top3", "gold_evidence_top3_hit"),
+        ("Gold Evidence Top5", "gold_evidence_top5_hit"),
         ("Answerability Top5", "answerability_top5_hit"),
         ("Evidence Sufficiency Top5", "evidence_sufficiency_top5_hit"),
     ]:
@@ -1303,6 +1325,9 @@ def print_summary(results: list[EvalResult], args: argparse.Namespace) -> None:
         ("token_top1", "token_top1_hit"),
         ("token_top3", "token_top3_hit"),
         ("token_top5", "token_top5_hit"),
+        ("gold_evidence_top1", "gold_evidence_top1_hit"),
+        ("gold_evidence_top3", "gold_evidence_top3_hit"),
+        ("gold_evidence_top5", "gold_evidence_top5_hit"),
         ("answerability_top5", "answerability_top5_hit"),
         ("evidence_sufficiency_top5", "evidence_sufficiency_top5_hit"),
     ]:

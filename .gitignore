@@ -12,6 +12,10 @@ data/model_cache/
 .codex_deps/
 handoff_literature_download_clean.zip
 QA.txt
+README_HANDOFF.md
+Electrophoresis Q&A.docx
+tools/test/
+data/eval/
 data/eval/figure_miss_probe_entity_rerank.jsonl
 data/eval/figure_miss_probe_entity_rerank.md
 data/eval/fulltext_qa_retrieval_*.jsonl

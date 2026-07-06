@@ -5,7 +5,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from eval_fulltext_qa import (
     answerability_hit,
+    candidate_window_size,
     evidence_sufficiency_hit,
+    gold_hit_at,
     gold_evidence_hit,
     normalized_evidence_tokens,
     route_question,
@@ -272,6 +274,37 @@ def test_gold_evidence_hit_accepts_derived_row_for_gold_table_row():
         ["10.1021/ac049214f:fulltext:20:table-row:002"],
         top_detail,
     )
+
+
+def test_gold_evidence_hit_accepts_child_row_for_gold_parent():
+    top_detail = {
+        "chunk_id": "literature_record_001:fulltext:14:table-row:021",
+        "canonical_chunk_id": "literature_record_001:fulltext:14",
+    }
+
+    assert gold_evidence_hit(
+        ["literature_record_001:fulltext:14"],
+        top_detail,
+    )
+
+
+def test_gold_hit_at_counts_parent_child_family_hits():
+    top_details = [
+        {"gold_evidence_hit": False},
+        {"gold_evidence_hit": True},
+        {"gold_evidence_hit": False},
+    ]
+
+    assert gold_hit_at(top_details, 1) is False
+    assert gold_hit_at(top_details, 3) is True
+
+
+def test_candidate_window_does_not_expand_for_removed_product_manual_layer():
+    manual_profile = {"raw": "what gel percentages are available for nupage bis-tris gels"}
+    open_profile = {"raw": "what is sds-page used for"}
+
+    assert candidate_window_size(5, 30, manual_profile) == 30
+    assert candidate_window_size(5, 30, open_profile) == 30
 
 
 def test_evidence_sufficiency_accepts_gold_equivalent_chunk():

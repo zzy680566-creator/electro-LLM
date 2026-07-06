@@ -149,3 +149,63 @@ def test_qwen_generation_can_use_simple_retrieval_for_debug(monkeypatch):
 
     assert chunks == [expected_chunk]
     assert calls["retrieval_mode"] == "simple"
+
+
+def test_product_spec_table_rerank_no_longer_gets_manual_vendor_boost():
+    from vector_store import second_stage_rerank_score
+
+    _score, reasons = second_stage_rerank_score(
+        "What gel percentages are available for NuPAGE Bis-Tris gels?",
+        "Section: NuPAGE Bis-Tris gels\n| Gel percentages | 10%, 12%, 4-12%, and 8% (midi only) |",
+        {
+            "chunk_type": "table_row_evidence",
+            "record_source": "vendor_technical_handbook",
+            "section": "NuPAGE Bis-Tris gels",
+            "title": "Choose the right protein gel to get publication-quality results the first time",
+        },
+        base_score=0.5,
+        vector_score=0.5,
+        keyword_score=0.2,
+    )
+
+    assert "manual_product_spec_intent" not in reasons
+    assert "manual_vendor_source" not in reasons
+    assert "manual_product_spec_evidence" not in reasons
+
+
+def test_manual_troubleshooting_rerank_boosts_thermo_western_blot_evidence():
+    from vector_store import second_stage_rerank_score
+
+    score, reasons = second_stage_rerank_score(
+        "What can cause high western blot background?",
+        "High background can be caused by insufficient blocking, excessive antibody, or inadequate washing.",
+        {
+            "chunk_type": "body",
+            "record_source": "vendor_technical_handbook",
+            "section": "Western blot troubleshooting",
+            "title": "Western blotting handbook",
+        },
+        base_score=0.5,
+        vector_score=0.5,
+        keyword_score=0.2,
+    )
+
+    assert score > 0.62
+    assert "manual_troubleshooting_or_material_intent" in reasons
+    assert "manual_troubleshooting_evidence" in reasons
+
+
+def test_manual_troubleshooting_rerank_recognizes_ecl_and_transfer_buffer_questions():
+    from vector_store import manual_query_intent
+
+    assert manual_query_intent({"raw": "what is ecl detection based on"}) == "troubleshooting_or_material"
+    assert manual_query_intent({"raw": "what is a purpose of transfer buffer in western blotting"}) == "troubleshooting_or_material"
+
+
+def test_product_gel_systems_are_not_special_anchor_entities():
+    from vector_store import canonical_entity_hits
+
+    entities = canonical_entity_hits("What gel percentages are available for NuPAGE Bis-Tris gels?")
+
+    assert "nupage" not in entities
+    assert "bis-tris" not in entities
